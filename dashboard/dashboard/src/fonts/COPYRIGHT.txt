@@ -1,0 +1,19 @@
+These files are the Quiet Bill faces used by the Yada Yada DIY operator dashboard.
+Each is licensed under the SIL Open Font License 1.1 (see OFL-1.1.txt).
+The woff2 files were converted from the vendored TrueType sources. No glyphs were redrawn.
+
+Anton Regular
+  Copyright 2020 The Anton Project Authors (https://github.com/googlefonts/AntonFont.git)
+  Designer: Vernon Adams
+
+Bungee Regular
+  Copyright 2023 The Bungee Project Authors (https://github.com/djrrb/Bungee)
+  Designer: David Jonathan Ross
+
+Courier Prime (Regular, Bold, Italic)
+  Copyright 2015 The Courier Prime Project Authors (https://github.com/quoteunquoteapps/CourierPrime).
+  Designer: Quote-Unquote Apps
+
+Libre Caslon Text (Regular, Bold, Italic)
+  Copyright 2012 The Libre Caslon Text Project Authors (https://github.com/impallari/Libre-Caslon-Text)
+  Designers: Pablo Impallari, Rodrigo Fuenzalida

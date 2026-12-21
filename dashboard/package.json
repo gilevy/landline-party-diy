@@ -1,0 +1,19 @@
+{
+  "name": "yada-yada-diy",
+  "private": true,
+  "version": "0.0.0",
+  "description": "LandlineParty DIY: earlier contract v0 bootstrap of the Worker and dashboard.",
+  "type": "module",
+  "scripts": {
+    "typecheck": "wrangler types && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
+    "types": "wrangler types",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "test": "vitest run --maxWorkers=4 --testTimeout=30000"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.6.1",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.159.0"
+  }
+}

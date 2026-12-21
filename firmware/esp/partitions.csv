@@ -1,0 +1,10 @@
+# Two app slots for updates over the air (main/ota.c). NVS keeps the address and size of the single-app layout this
+# replaces (0x9000, 24 KiB), so moving a kit to this table over USB keeps its Wi-Fi, Worker and credential settings.
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000
+otadata,  data, ota,     0xf000,   0x2000
+phy_init, data, phy,     0x11000,  0x1000
+# The setup hotspot's password (the kit's label) and nothing else, so that no recovery of nvs ever loses it.
+yy_keep,  data, nvs,     0x12000,  0x3000
+ota_0,    app,  ota_0,   0x20000,  0x400000
+ota_1,    app,  ota_1,   0x420000, 0x400000

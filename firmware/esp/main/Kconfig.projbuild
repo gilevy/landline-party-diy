@@ -1,0 +1,202 @@
+menu "Yada Yada DIY kit"
+
+    comment "Pins are the v1.9-rc15 board, which rc22d shares. Change them only for a different board."
+
+    config YY_PIN_SHK
+        int "Off-hook sense (SHK) GPIO, high = off-hook"
+        default 6
+    config YY_PIN_FR
+        int "SLIC forward/reverse (F/R) GPIO, high at rest"
+        default 10
+    config YY_PIN_RM
+        int "SLIC ring mode (RM) GPIO, low at rest"
+        default 11
+    config YY_PIN_PD
+        int "SLIC power-down driver GPIO, low = SLIC runs, high or floating = SLIC off"
+        default 21
+    config YY_PIN_LED_WIFI
+        int "LED1 (Wi-Fi) GPIO: a plain LED on rc15, the SK6812 data line on rc18 and later"
+        default 4
+    config YY_PIN_LED_LINE
+        int "LED2 (line) GPIO, active high. rc15 only: not configured on rc18 and later"
+        default 5
+    config YY_PIN_LED_LINK
+        int "LED3 (Worker link) GPIO, active high. rc15 only: not configured on rc18 and later"
+        default 12
+
+    choice YY_LED_ORDER
+        prompt "SK6812 colour order (rc18 and later). GRB checked on the first rc22d with ledtest"
+        default YY_LED_ORDER_GRB
+        config YY_LED_ORDER_GRB
+            bool "GRB"
+        config YY_LED_ORDER_RGB
+            bool "RGB"
+    endchoice
+    comment "SK6812 bit times: data-sheet values as Hardware read them, 25 ns steps. Checked on the first rc22d."
+    config YY_LED_T0H_NS
+        int "SK6812 bit 0: high time (ns). Data sheet 200 to 400"
+        range 150 500
+        default 300
+    config YY_LED_T0L_NS
+        int "SK6812 bit 0: low time (ns). Data sheet 800 or more"
+        range 450 1300
+        default 950
+    config YY_LED_T1H_NS
+        int "SK6812 bit 1: high time (ns). Data sheet 650 to 1000"
+        range 450 1000
+        default 800
+    config YY_LED_T1L_NS
+        int "SK6812 bit 1: low time (ns). Data sheet 200 or more"
+        range 200 1000
+        default 450
+
+    config YY_PIN_I2C_SDA
+        int "Codec I2C data GPIO"
+        default 8
+    config YY_PIN_I2C_SCL
+        int "Codec I2C clock GPIO"
+        default 9
+    config YY_PIN_I2S_MCLK
+        int "I2S master clock GPIO"
+        default 16
+    config YY_PIN_I2S_BCLK
+        int "I2S bit clock GPIO"
+        default 15
+    config YY_PIN_I2S_WS
+        int "I2S word clock GPIO"
+        default 17
+    config YY_PIN_I2S_DOUT
+        int "I2S data to the codec GPIO"
+        default 18
+    config YY_PIN_I2S_DIN
+        int "I2S data from the codec GPIO"
+        default 7
+
+    config YY_MIC_GAIN_DB
+        int "Line input gain at boot (dB, multiple of 3)"
+        range 0 24
+        default 0
+    config YY_CALLER_GAIN_DB
+        int "Digital gain on the caller's voice before it is sent (dB); the start gain when automatic gain is on"
+        range 0 24
+        default 12
+        help
+            With YY_AGC on (the default), each call starts at this gain and the automatic gain moves it from there.
+            With it off, this is the gain for the whole call.
+            Applied after the echo canceller and the echo gate, with a limiter at -3 dBFS, so a loud sound is
+            turned down rather than clipped. The codec's analogue gain stays at 0 dB (the rc15 baseline: +9 dB
+            clipped). 12 dB because a real call on 2026-11-19 had the caller's speech peaking at -30 to -50 dBFS,
+            against about -27 dBFS on the bench and a target of -20 dBFS: +12 dB puts the louder of those peaks
+            near the target and a bench-level talker at about -15 dBFS, under the limiter. More would lift the
+            quietest phones further but would also raise line noise, and whatever echo gets past the gate, by the
+            same amount.
+    config YY_AGC
+        bool "Automatic gain on the caller's voice"
+        default y
+        help
+            Moves the caller gain, within 0..+24 dB, so every phone and talker is sent near YY_AGC_TARGET_DBFS.
+            It adapts only while the caller is speaking and the agent and its echo are quiet (the gate's hang
+            time plus the echo canceller's reference delay), and holds during the agent's speech, talk-over,
+            silence and steady line noise, so echo and line noise are never turned up in the gaps. Up by at most
+            0.2 dB per 20 ms of speech, down by at most 0.6 dB. The -3 dBFS limiter still guards the peaks.
+            The console's `agc on|off` changes it until restart.
+    config YY_AGC_TARGET_DBFS
+        int "Automatic gain target: the caller's speech-frame peak level (dBFS)"
+        range -24 -6
+        default -18
+        help
+            The level of the caller's 20 ms speech-frame peaks, smoothed, that the automatic gain aims for.
+            -18 dBFS sits a little under the agent (about -15 dBFS in a real call on 2026-11-21) and leaves the
+            louder syllables room under the -3 dBFS limiter.
+    config YY_VOLUME_DB
+        int "Playback level at boot (dB, 0 or negative)"
+        range -60 0
+        default -6
+
+    config YY_AEC_TAIL_MS
+        int "Echo canceller: longest echo it models (ms). The rc15 line's echo is 43 ms after playback."
+        range 40 400
+        default 80
+    config YY_AEC_DELAY_FRAMES
+        int "Echo canceller: 20 ms frames to hold the played signal back"
+        range 0 12
+        default 1
+
+    config YY_RING_HZ
+        int "Ring frequency (Hz)"
+        range 15 70
+        default 20
+    config YY_RING_ON_MS
+        int "Ring burst (ms)"
+        range 200 2000
+        default 2000
+    config YY_RING_OFF_MS
+        int "Ring gap (ms). Never under 4.1 seconds."
+        range 4100 10000
+        default 4100
+    config YY_RING_CAP_S
+        int "Longest one ring may drive the line (s)"
+        range 1 35
+        default 35
+    config YY_SLIC_IDLE_OFF_MS
+        int "SLIC powered-down time between looks at the hook switch while idle (ms). 0 keeps the line powered."
+        range 0 5000
+        default 0
+        help
+            0, the default, keeps the SLIC powered while the line is idle. Any other value powers it down
+            between short looks at the hook switch, which makes a phone with a mechanical bell tick at each look.
+            On a board with the temperature sensor (rc18 and later) the heat fall-back below does this by itself
+            while the board reads too warm, whatever is set here.
+
+    comment "Board temperature (TMP102 on rc18 and later). Every level is provisional until a board is soaked."
+    config YY_THERMAL_FALLBACK_C
+        int "Heat fall-back: at this reading (C) an idle SLIC is powered down between looks"
+        range 35 60
+        default 55
+        help
+            The safety net under the decision to keep the SLIC powered at idle. The TMP102 sits on ground copper
+            next to the SLIC, not in the air, so it reads with an offset to the case air and to the module. Until
+            a board has been soaked with a thermocouple beside it, 55 C (clearing at 55 minus the hysteresis, 50 C
+            by default) is a provisional figure. `board` shows the raw register beside the converted value.
+    config YY_THERMAL_HYST_C
+        int "Heat hysteresis (C): each heat condition clears this far below its own level"
+        range 2 15
+        default 5
+    config YY_THERMAL_NORING_C
+        int "No new ring starts at this reading (C). Not under the fall-back level"
+        range 40 90
+        default 60
+    config YY_THERMAL_HOT_C
+        int "Flagged and logged as hot at this reading (C). Not under the no-ring level"
+        range 50 110
+        default 70
+    config YY_THERMAL_IDLE_OFF_MS
+        int "Heat fall-back: SLIC powered-down time between looks at the hook switch (ms)"
+        range 100 5000
+        default 500
+    config YY_RAIL_HOLDS_MV
+        int "+5V level a ring needs (mV). rc15 bring-up default 4400."
+        range 4000 5200
+        default 4400
+    config YY_HANGUP_MS
+        int "On-hook time that counts as a hangup (ms)"
+        range 100 2000
+        default 600
+    config YY_PORTAL_MINUTES
+        int "Setup hotspot: minutes it may stay open in one power-up"
+        range 1 30
+        default 10
+        help
+            One allowance per power-up, shared by every opening: at boot when no Wi-Fi is stored, or by the F-8b
+            fall-back. When it is used up the hotspot stays shut until the power is taken away (or `wifi forget`).
+            Ten refused forms shut it the same way.
+    config YY_AUTO_PORTAL_S
+        int "F-8b: seconds the stored Wi-Fi must refuse the kit before the setup hotspot opens by itself"
+        range 20 600
+        default 60
+        help
+            Counts only "network not found" and "authentication failed" answers, from the attempt that first got
+            one since the network was last up (or since boot). A join that is merely slow never counts. Never
+            while the handset is up, a ring is wanted or a call is bound. The page it opens changes the Wi-Fi only.
+
+endmenu

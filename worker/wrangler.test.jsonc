@@ -1,0 +1,110 @@
+// Private TEST Worker only. Not production, not a release.
+// Deploy only after explicit, recorded authorization, and only with:
+//   npx wrangler deploy -c wrangler.test.jsonc --keep-vars
+// Every REPLACE_* value below is a placeholder that must be filled at deploy time. See docs/SETUP.md.
+// This Worker has no route on any hosted domain. It is reachable only at its workers.dev URL.
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "yada-diy-test",
+  "main": "backend/src/index.ts",
+  "compatibility_date": "2026-11-09",
+  "upload_source_maps": true,
+  "workers_dev": true,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": false,
+      "persist": false
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": false
+    }
+  },
+  "secrets": {
+    // OPERATOR_BOOTSTRAP_TOKEN must be at least 32 bytes of randomness. Set with `wrangler secret put`, never on a command line.
+    // GEMINI_API_KEY is optional: with it the Worker opens Gemini Live for a call, key in a header. GEMINI_EPHEMERAL_TOKEN
+    // is optional and for tests only. With neither, Gemini Live is unconfigured (providerCredential in
+    // backend/src/provider/gemini-live.ts). Neither may be listed here.
+    "required": ["OPERATOR_BOOTSTRAP_TOKEN"]
+  },
+  "vars": {
+    "GEMINI_LIVE_MODEL": "gemini-3.8-live",
+    // The AI's voice on real calls: one of Google's 30 prebuilt voices (shared/contracts/gemini-voices.ts), such as
+    // "Gacrux". Empty or not on that list: Google's default voice. The dashboard's Try it can audition any of them.
+    "GEMINI_LIVE_VOICE": "",
+    // Model for the post-call transcript of a recorded call (backend/src/post-call-transcript.ts). Not a secret.
+    "GEMINI_TRANSCRIBE_MODEL": "gemini-3.5-flash-lite",
+    // Replace <subdomain> with the account's workers.dev subdomain. Until then every operator mutation is refused.
+    "OPERATOR_ORIGIN": "https://yada-diy-test.<subdomain>.workers.dev",
+    "EMERGENCY_MODE": "",
+    // Optional owner-configured extra emergency numbers (comma or semicolon separated; spaces, dashes, parentheses and a leading + are ignored). They can only ADD to the
+    // built-in list (911, 112, 999, 000, ...); built-ins can never be removed. Example: "18005550100, 5550199".
+    "EMERGENCY_EXTRA_NUMBERS": "",
+    // The public key (PEM, "-----BEGIN PUBLIC KEY-----") of whoever signs this Worker's kit firmware: the maintainer's for official
+    // builds. Uploads and update offers are refused until it is set, and only builds it signed are published or sent.
+    // A public key, not a secret. The private key never goes here (firmware/docs/OTA.md). This is the maintainer's key (created
+    // Nov 30 2026), kept here so every deploy of this config, from any machine, keeps OTA updates working.
+    "FIRMWARE_SIGNING_KEY": "-----BEGIN PUBLIC KEY-----\nMIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEAkKdtX/n7g0/2FC72h4VB\nnFZ7Zk36j4+Omlxn0+1wcLHOFMS54wOzBk3aJeEE0DgG1J1ZKXooT6ZxNEPI3vcS\nz7Hq3z9zi6t961kW98QSAMwvToY9vR2ekPkHiyPIwPm/NXtBLyVrdalclPNKCsaQ\ngrTLnNS23HLS7Mhi0eHujzTkRLS+KQzxbT3O6tU6AX1WAvameqUjYky3VXxC8BSJ\n0pZVOsTFsztqBKId0Mpo14N+/QlTdAEkkd+NaTr3JgnDrjrRdlqbtLuRNeOyqUSS\nucLGE0G3eSglD5JulmruFxpNneWVyaZRaa5IUbz7HWWP2NV1i4cvsyuFxni0/taB\npo5rQSWwVevA8DQyJQeaPThnNU8J41Ye4FIqHapnT5o7FXZm59KSfxLix2npZWCt\nuKwFTA1ZWrMbbHtVA6qaWFWkBl1OQbY5GPhRRpIFYWfejaOgVbK+9qg+gHyIYyvZ\ntgRVXS+yuYbyNr9La5R7TZ7Kyphk/0CG1QRNyUPoWuJfAgMBAAE=\n-----END PUBLIC KEY-----"
+  },
+  // The operator dashboard, served by this Worker on its own origin so the `__Host-` session cookie and the
+  // Origin check apply. `npm run build:dashboard` writes the flag-off `build:live` output. The yada-diy-test
+  // deploy uses `npm run build:dashboard:test` (flag on) into the same directory. Every `/v0/*` request runs
+  // the Worker first and never falls through to a file; any other path is a dashboard route.
+  "assets": {
+    "directory": "../dashboard/dashboard/dist-live",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/v0/*"]
+  },
+  // Workers AI on the owner's own account: typed Play/Gather text is synthesized with @cf/deepgram/aura-1.
+  "ai": { "binding": "AI" },
+  // Test-only D1 database. Create it for this Worker; never point it at another Worker's database.
+  "d1_databases": [
+    {
+      "binding": "CONFIG_DB",
+      "database_name": "yada-diy-test-config",
+      "database_id": "REPLACE_WITH_TEST_D1_DATABASE_ID",
+      "migrations_dir": "backend/migrations"
+    }
+  ],
+  // Test-only R2 bucket for the synthesized-speech cache (tts/ prefix). Create it for this Worker only, after
+  // authorization: `npx wrangler r2 bucket create yada-diy-test-tts`. Never point it at another Worker's bucket.
+  // CALL_CAPTURE holds recorded calls (calls/ prefix), added on the maintainer's word, Nov 18 2026. A call is recorded only
+  // for a phone whose recording switch is on. Create it for this Worker only, after authorization:
+  // `npx wrangler r2 bucket create yada-diy-test-calls`. Keep it private: no public access, no custom domain.
+  "r2_buckets": [
+    { "binding": "TTS_CACHE", "bucket_name": "yada-diy-test-tts" },
+    { "binding": "CALL_CAPTURE", "bucket_name": "yada-diy-test-calls" },
+    // Firmware builds the owner uploads for OTA updates (firmware/<version>.bin).
+    { "binding": "FIRMWARE", "bucket_name": "yada-diy-test-firmware" }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "KIT_PRESENCE", "class_name": "KitPresence" },
+      // The dashboard's Try it test call (do/test-call-room.ts). One object for the whole Worker; it stores nothing.
+      { "name": "TEST_CALL", "class_name": "TestCallRoom" },
+      { "name": "COMPANIONS", "class_name": "CompanionRoom" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["KitPresence"]
+    },
+    {
+      // SQLite-backed, so it is available on the Workers Free plan as well as Paid.
+      "tag": "v2",
+      "new_sqlite_classes": ["TestCallRoom"]
+    },
+    { "tag": "v3", "new_sqlite_classes": ["CompanionRoom"] }
+  ],
+  "triggers": {
+    "crons": ["17 4 * * *", "* * * * *"]
+  }
+}

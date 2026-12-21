@@ -1,0 +1,46 @@
+{
+  "schemaVersion": "v0",
+  "flowId": "flow_schema_all_steps",
+  "name": "Schema sample all steps",
+  "revision": 1,
+  "entryStepId": "play_notice",
+  "steps": [
+    { "id": "play_notice", "type": "play", "assetId": "asset_notice", "nextStepId": "gather_digit" },
+    { "id": "gather_digit", "type": "gather", "input": "dtmf", "maxDigits": 1, "timeoutMs": 5000, "nextStepId": "branch_digit" },
+    {
+      "id": "branch_digit",
+      "type": "branch",
+      "on": "gather_result",
+      "cases": [{ "equals": "1", "nextStepId": "dial_desk" }],
+      "defaultStepId": "hangup_done"
+    },
+    {
+      "id": "dial_desk",
+      "type": "dial",
+      "targetId": "target_front_desk",
+      "timeoutMs": 20000,
+      "onAnswerStepId": "agent_entry",
+      "onNoAnswerStepId": "hangup_done"
+    },
+    {
+      "id": "agent_entry",
+      "type": "agent",
+      "promptId": "prompt_adult_desk",
+      "maxDurationMs": 300000,
+      "nextStepId": "text_done"
+    },
+    { "id": "text_done", "type": "text", "to": "+15550100123", "text": "The call ended.", "nextStepId": "webhook_done" },
+    { "id": "webhook_done", "type": "webhook", "address": "https://hooks.example.com/yada", "nextStepId": "calendar_day" },
+    {
+      "id": "calendar_day",
+      "type": "calendar",
+      "calendarId": "primary",
+      "days": 1,
+      "events": "all",
+      "details": ["time", "title"],
+      "deliver": "say",
+      "nextStepId": "hangup_done"
+    },
+    { "id": "hangup_done", "type": "hangup", "reason": "completed" }
+  ]
+}

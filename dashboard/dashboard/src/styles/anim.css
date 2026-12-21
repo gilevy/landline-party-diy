@@ -1,0 +1,125 @@
+/* Quiet Bill motion. Cosmetic: the UI still works if this file is empty.
+   Entrance animations end on the natural state. Reduced motion shows that frame and stops everything. */
+:root {
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-spring: cubic-bezier(0.3, 1.6, 0.5, 1);
+  --t0: 0.55s;
+}
+
+.qb-curtain {
+  display: flex;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  pointer-events: none;
+  overflow: hidden;
+}
+.qb-curtain i {
+  flex: 1;
+  background: repeating-linear-gradient(90deg, var(--coral) 0 26px, var(--coral-d) 26px 34px);
+  box-shadow: inset 0 0 0 1px var(--ink);
+}
+/* Resting position is open, so a browser that does not run the animation never leaves the page covered. */
+.qb-curtain i:first-child { transform: translateX(-101%); animation: qb-curtain-l 0.85s cubic-bezier(0.7, 0, 0.2, 1) 0.05s both; }
+.qb-curtain i:last-child { transform: translateX(101%); animation: qb-curtain-r 0.85s cubic-bezier(0.7, 0, 0.2, 1) 0.05s both; }
+@keyframes qb-curtain-l { from { transform: translateX(0); } to { transform: translateX(-101%); } }
+@keyframes qb-curtain-r { from { transform: translateX(0); } to { transform: translateX(101%); } }
+
+.qb-hed .eyebrow { animation: qb-fade 0.5s ease-out calc(var(--t0) + 0.05s) both; }
+.qb-hed h1 { animation: qb-rise 0.65s var(--ease-out) calc(var(--t0) + 0.12s) both; }
+.qb-hed .qb-rule { animation: qb-draw 0.6s var(--ease-out) calc(var(--t0) + 0.5s) both; }
+.qb-hed .lede { animation: qb-fade 0.6s ease-out calc(var(--t0) + 0.6s) both; }
+.qb-ribbon { animation: qb-unfurl 0.8s var(--ease-out) var(--t0) both; transform-origin: 0 50%; }
+@keyframes qb-fade { from { opacity: 0; } to { opacity: 1; } }
+@keyframes qb-rise { from { opacity: 0; transform: translateY(16px); } to { opacity: 1; transform: none; } }
+@keyframes qb-draw { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+@keyframes qb-unfurl { from { transform: scaleX(0); } to { transform: scaleX(1); } }
+
+.qb-tile { animation: qb-rise 0.5s var(--ease-out) calc(var(--t0) + 0.55s + var(--i, 0) * 70ms) both; }
+
+.nav-link { position: relative; transition: transform 0.16s var(--ease-spring), background-color 0.2s; }
+.nav-link:active, button:active, .qb-settings:active { transform: scale(0.93, 0.88); }
+.nav-link.active { animation: qb-pill 0.5s var(--ease-out) calc(var(--t0) + 0.3s) both; }
+@keyframes qb-pill {
+  from { clip-path: inset(0 100% 0 0 round 999px); }
+  to { clip-path: inset(0 0 0 0 round 999px); }
+}
+
+.qb-ringing.qb-art { animation: qb-wobble 1.6s ease-in-out infinite; }
+.qb-ringing .qb-hs { animation: qb-hop 1.6s ease-in-out infinite; transform-box: fill-box; transform-origin: 50% 100%; }
+.qb-waves path { fill: none; stroke: var(--coral); stroke-width: 2.5; stroke-linecap: round; opacity: 0.85; }
+.qb-ringing .qb-waves path { animation: qb-wave 1.6s ease-out infinite; transform-box: fill-box; }
+.qb-waves .r1, .qb-waves .r2, .qb-waves .r3 { transform-origin: 0 50%; }
+.qb-waves .l1, .qb-waves .l2, .qb-waves .l3 { transform-origin: 100% 50%; }
+@keyframes qb-wobble {
+  0%, 46%, 100% { transform: rotate(0); }
+  5% { transform: rotate(-6deg); }
+  10% { transform: rotate(6deg); }
+  15% { transform: rotate(-5deg); }
+  20% { transform: rotate(5deg); }
+  25% { transform: rotate(-3deg); }
+  30% { transform: rotate(3deg); }
+  36% { transform: rotate(-1deg); }
+}
+@keyframes qb-hop {
+  0%, 46%, 100% { transform: translateY(0) rotate(0); }
+  6% { transform: translateY(-5px) rotate(-3deg); }
+  12% { transform: translateY(0) rotate(0); }
+  18% { transform: translateY(-5px) rotate(3deg); }
+  24% { transform: translateY(0) rotate(0); }
+}
+@keyframes qb-wave {
+  0% { opacity: 0; transform: scale(0.7); }
+  18% { opacity: 1; }
+  60% { opacity: 0.7; transform: scale(1.12); }
+  100% { opacity: 0; transform: scale(1.3); }
+}
+
+.status-in_call .status-dot { animation: qb-pulse 1.8s ease-out infinite; }
+.status-ringing .status-dot { animation: qb-blink 0.8s ease-in-out infinite; }
+@keyframes qb-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(225, 48, 42, 0.5); }
+  80%, 100% { box-shadow: 0 0 0 9px rgba(225, 48, 42, 0); }
+}
+@keyframes qb-blink {
+  0%, 100% { transform: scale(1); opacity: 1; }
+  50% { transform: scale(1.35); opacity: 0.6; }
+}
+
+.qb-confetti i { animation: qb-burst 1.9s cubic-bezier(0.15, 0.7, 0.3, 1) calc(var(--t0) + 0.2s + var(--k, 0) * 25ms) both; }
+@keyframes qb-burst {
+  0% { transform: translate(0, 0) rotate(0) scale(0.4); opacity: 0; }
+  8% { opacity: 1; }
+  80% { opacity: 1; }
+  100% { transform: translate(var(--dx), var(--dy)) rotate(var(--r)) scale(1); opacity: 0; }
+}
+
+.qb-ticker { animation: qb-ticker 5.2s var(--ease-out) calc(var(--t0) + 0.2s) both; }
+.qb-ticker .qb-track { animation: qb-marquee 4s linear calc(var(--t0) + 0.2s) 1; }
+@keyframes qb-ticker {
+  0% { height: 0; opacity: 0; }
+  8%, 86% { height: 48px; opacity: 1; }
+  100% { height: 0; opacity: 0; }
+}
+@keyframes qb-marquee { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+
+.qb-tile.qb-new { animation: qb-rise 0.5s var(--ease-out) both, qb-flash 2.2s ease-out 0.4s both; }
+@keyframes qb-flash {
+  0% { background-color: var(--butter); }
+  100% { background-color: transparent; }
+}
+
+.dialog-overlay { animation: qb-fade 0.3s ease-out both; }
+.dialog-content { animation: qb-pop 0.4s var(--ease-spring) 0.08s both; }
+@keyframes qb-pop {
+  from { transform: translate(-50%, -46%) scale(0.9); opacity: 0; }
+  to { transform: translate(-50%, -50%) scale(1); opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+  .qb-curtain, .qb-confetti, .qb-ticker { display: none !important; }
+}

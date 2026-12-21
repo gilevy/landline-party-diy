@@ -1,0 +1,54 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "yada-yada-diy",
+  "main": "backend/src/index.ts",
+  "compatibility_date": "2026-11-09",
+  "upload_source_maps": true,
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": false,
+      "persist": false
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": false
+    }
+  },
+  "secrets": {
+    "required": ["GEMINI_API_KEY"]
+  },
+  "vars": {
+    "CONTRACT_VERSION": "v0",
+    "GEMINI_LIVE_MODEL": "gemini-3.8-live",
+    "PUBLIC_AI_OPT_IN": "false"
+  },
+  // Local placeholder only. This id is not a Cloudflare resource and must not be deployed.
+  "d1_databases": [
+    {
+      "binding": "CONFIG_DB",
+      "database_name": "yada-yada-diy-local",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "backend/migrations"
+    }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "KIT_PRESENCE", "class_name": "KitPresence" },
+      { "name": "CALL_SESSION", "class_name": "CallSession" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["KitPresence", "CallSession"]
+    }
+  ]
+}

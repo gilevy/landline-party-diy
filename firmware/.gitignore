@@ -1,0 +1,7 @@
+build/
+*.o
+*.a
+esp/sdkconfig
+esp/sdkconfig.old
+esp/managed_components/
+esp/dependencies.lock

@@ -1,0 +1,16 @@
+{
+  "schemaVersion": "v0",
+  "flowId": "flow_agent_first_desk",
+  "name": "Agent first desk",
+  "revision": 1,
+  "entryStepId": "agent_entry",
+  "steps": [
+    {
+      "id": "agent_entry",
+      "type": "agent",
+      "promptId": "prompt_adult_desk",
+      "maxDurationMs": 300000,
+      "nextStepId": null
+    }
+  ]
+}

@@ -1,0 +1,11 @@
+node_modules
+dist/
+.wrangler/
+worker-configuration.d.ts
+.dev.vars
+.dev.kit.json
+.kit-credential.*.json
+.yy-secret.*.tmp
+*.log
+agent-tools/
+.DS_Store

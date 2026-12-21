@@ -1,0 +1,16 @@
+{
+  "kitId": "kit_desk_handset",
+  "displayName": "Desk Handset",
+  "group": {
+    "groupId": "group_front_room",
+    "displayName": "Front Room",
+    "ringPolicy": "all_idle_kits",
+    "memberKitIds": ["kit_desk_handset"]
+  },
+  "assignment": {
+    "flowId": "flow_agent_first_desk",
+    "revision": 1,
+    "callPin": "snapshot_at_call_start"
+  },
+  "publicAiOptIn": false
+}

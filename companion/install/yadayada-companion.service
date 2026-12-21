@@ -1,0 +1,14 @@
+[Unit]
+Description=LandlineParty DIY Computer Companion
+
+[Service]
+Type=simple
+WorkingDirectory=%h/landline-party-diy/companion
+ExecStart=/usr/bin/node src/cli.ts
+Restart=on-abnormal
+RestartSec=10
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

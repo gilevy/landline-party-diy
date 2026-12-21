@@ -1,0 +1,10 @@
+node_modules
+dist/
+dist-preview/
+*.log
+.env
+.env.*
+!.env.diy-test
+.dev.vars
+.DS_Store
+dist-live/

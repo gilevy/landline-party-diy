@@ -1,0 +1,91 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  // Local development and the dry-run build only. Not deployable: workers_dev is false and there are no routes.
+  // The private test Worker uses wrangler.test.jsonc (name yada-diy-test). See docs/SETUP.md.
+  "name": "yada-yada-diy",
+  "main": "backend/src/index.ts",
+  "compatibility_date": "2026-11-09",
+  "upload_source_maps": true,
+  "workers_dev": false,
+  "preview_urls": false,
+  "observability": {
+    "enabled": true,
+    "head_sampling_rate": 1,
+    "redact_query_string": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "invocation_logs": false,
+      "persist": false
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 1,
+      "persist": false
+    }
+  },
+  "secrets": {
+    // GEMINI_API_KEY is optional: with it the Worker opens Gemini Live for a call, key in a header. GEMINI_EPHEMERAL_TOKEN
+    // is optional and for tests only. With neither, Gemini Live is unconfigured (providerCredential in
+    // backend/src/provider/gemini-live.ts). Neither may be listed here.
+    "required": ["OPERATOR_BOOTSTRAP_TOKEN"]
+  },
+  "vars": {
+    "GEMINI_LIVE_MODEL": "gemini-3.8-live",
+    // The AI's voice on real calls: one of Google's 30 prebuilt voices (shared/contracts/gemini-voices.ts), such as
+    // "Gacrux". Empty or not on that list: Google's default voice. The dashboard's Try it can audition any of them.
+    "GEMINI_LIVE_VOICE": "",
+    // Model for the post-call transcript of a recorded call (backend/src/post-call-transcript.ts). Not a secret.
+    "GEMINI_TRANSCRIBE_MODEL": "gemini-3.5-flash-lite",
+    "OPERATOR_ORIGIN": "https://operators.invalid",
+    "EMERGENCY_MODE": "",
+    // Optional owner-configured extra emergency numbers (comma or semicolon separated; spaces, dashes, parentheses and a leading + are ignored). They can only ADD to the
+    // built-in list (911, 112, 999, 000, ...); built-ins can never be removed. Example: "18005550100, 5550199".
+    "EMERGENCY_EXTRA_NUMBERS": "",
+    // The public key (PEM, "-----BEGIN PUBLIC KEY-----") of whoever signs this Worker's kit firmware: the maintainer's for official
+    // builds. Uploads and update offers are refused until it is set, and only builds it signed are published or sent.
+    // A public key, not a secret. The private key never goes here (firmware/docs/OTA.md).
+    "FIRMWARE_SIGNING_KEY": ""
+  },
+  // Workers AI on the owner's own account: typed Play/Gather text is synthesized with @cf/deepgram/aura-1.
+  "ai": { "binding": "AI" },
+  // Local placeholder only. This id is not a Cloudflare resource and must not be deployed.
+  "d1_databases": [
+    {
+      "binding": "CONFIG_DB",
+      "database_name": "yada-yada-diy-local",
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "backend/migrations"
+    }
+  ],
+  // Local placeholder bucket for the synthesized-speech cache (tts/ prefix). Not a Cloudflare resource.
+  "r2_buckets": [
+    { "binding": "TTS_CACHE", "bucket_name": "yada-yada-diy-tts-local" },
+    { "binding": "CALL_CAPTURE", "bucket_name": "yada-yada-diy-calls-local" },
+    // Firmware builds the owner uploads for OTA updates (firmware/<version>.bin).
+    { "binding": "FIRMWARE", "bucket_name": "yada-yada-diy-firmware-local" }
+  ],
+  "durable_objects": {
+    "bindings": [
+      { "name": "KIT_PRESENCE", "class_name": "KitPresence" },
+      // The dashboard's Try it test call (do/test-call-room.ts). One object for the whole Worker; it stores nothing.
+      { "name": "TEST_CALL", "class_name": "TestCallRoom" },
+      { "name": "COMPANIONS", "class_name": "CompanionRoom" }
+    ]
+  },
+  "migrations": [
+    {
+      "tag": "v1",
+      "new_sqlite_classes": ["KitPresence"]
+    },
+    {
+      // SQLite-backed, so it is available on the Workers Free plan as well as Paid.
+      "tag": "v2",
+      "new_sqlite_classes": ["TestCallRoom"]
+    },
+    { "tag": "v3", "new_sqlite_classes": ["CompanionRoom"] }
+  ],
+  "triggers": {
+    "crons": ["17 4 * * *", "* * * * *"]
+  }
+}

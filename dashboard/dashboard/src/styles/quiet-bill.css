@@ -1,0 +1,466 @@
+/* Quiet Bill v9 type and layout. Motion lives in anim.css. Licenses: src/fonts/OFL-1.1.txt */
+@font-face {
+  font-family: Anton;
+  src: url("../fonts/Anton-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: Bungee;
+  src: url("../fonts/Bungee-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Courier Prime";
+  src: url("../fonts/CourierPrime-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Courier Prime";
+  src: url("../fonts/CourierPrime-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Courier Prime";
+  src: url("../fonts/CourierPrime-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  src: url("../fonts/LibreCaslonText-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  src: url("../fonts/LibreCaslonText-Bold.woff2") format("woff2");
+  font-weight: 700;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Libre Caslon Text";
+  src: url("../fonts/LibreCaslonText-Italic.woff2") format("woff2");
+  font-weight: 400;
+  font-style: italic;
+  font-display: swap;
+}
+
+:root {
+  --paper: #fffaf4;
+  --ink: #2e211c;
+  --coral: #ef7a62;
+  --coral-d: #e8604a;
+  --red: #b3261e;
+  --link: #c2412d;
+  --soft: #5e4a42;
+  --mid: #3e2e28;
+  --wash: #fff1d9;
+  --butter: #fff0b8;
+  --pink: #f7b7ae;
+  --yel: #fbe08a;
+  --mint: #a9dfc9;
+  --cream: var(--paper);
+  --card: #fffaf4;
+  --hint: var(--soft);
+  --danger: var(--red);
+  --destructive: var(--red);
+  --line: #c9b8aa;
+  --yellow: #f2b600;
+  --yellow-tint: var(--butter);
+  --teal: #1fb5a5;
+  --deep-teal: #17695c;
+  --teal-tint: var(--mint);
+  --rose: #f7b7ae;
+  --rule: rgba(46, 33, 28, 0.18);
+  --mono: "Courier Prime", ui-monospace, monospace;
+  --cap: Anton, "Arial Narrow", sans-serif;
+  --serif: "Libre Caslon Text", Georgia, serif;
+  --wm: Bungee, Anton, sans-serif;
+  color: var(--ink);
+  background: var(--paper);
+  font-family: var(--mono);
+  font-size: 16px;
+  line-height: 1.45;
+}
+
+body {
+  background: var(--paper);
+  color: var(--ink);
+  overflow-x: clip;
+}
+
+h1, h2, h3 { overflow-wrap: anywhere; }
+
+.qb-shell { background: var(--paper); min-height: 100vh; }
+
+.qb-logo {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  min-width: 0;
+}
+
+.qb-wm {
+  font: 400 18px/1 var(--wm);
+  letter-spacing: 0;
+  white-space: nowrap;
+}
+
+.qb-diy {
+  background: #ffd966;
+  color: var(--ink);
+  font: 400 15px/1 var(--wm);
+  padding: 4px 7px 3px;
+  border-radius: 3px;
+  transform: rotate(-6deg);
+  box-shadow: 1px 2px 0 var(--ink);
+}
+
+.qb-ribbon {
+  height: 6px;
+  background: repeating-linear-gradient(90deg, var(--pink) 0 30px, var(--yel) 30px 60px, var(--mint) 60px 90px);
+}
+
+.qb-hed {
+  text-align: center;
+  padding: 28px 8px 18px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.qb-hed .eyebrow {
+  font: 700 15px var(--mono);
+  letter-spacing: 0.22em;
+  color: var(--soft);
+  margin-bottom: 10px;
+}
+
+.qb-hed h1 {
+  font: 400 clamp(56px, 16vw, 84px)/0.92 var(--cap);
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+  margin: 0;
+}
+
+.qb-rule {
+  display: block;
+  width: 40px;
+  height: 3px;
+  background: var(--coral);
+  margin: 16px auto 0;
+  border-radius: 2px;
+}
+
+.qb-hed .lede {
+  font: italic 400 17px/1.45 var(--serif);
+  color: var(--mid);
+  margin-top: 14px;
+  max-width: 36rem;
+}
+
+.qb-ghead h2 {
+  font: 400 28px/1 var(--cap);
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.qb-tiles { display: flex; flex-direction: column; min-width: 0; }
+
+.qb-tile.kit-row {
+  display: grid;
+  grid-template-columns: 92px minmax(0, 1fr);
+  gap: 12px 18px;
+  align-items: center;
+  border-top: 1px solid var(--ink);
+  background: transparent;
+  border-left: 0;
+  border-right: 0;
+  border-bottom: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.qb-tcol { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+
+.qb-art {
+  position: relative;
+  display: block;
+  width: 92px;
+  height: 69px;
+  transform-origin: 50% 92%;
+}
+
+.qb-art > svg { display: block; width: 100%; height: 100%; overflow: visible; }
+
+.qb-art > svg.qb-waves {
+  position: absolute;
+  inset: 0;
+  overflow: visible;
+  pointer-events: none;
+  display: none;
+}
+
+.qb-ringing > svg.qb-waves { display: block; }
+
+.qb-no { font: italic 400 15px var(--serif); color: var(--soft); }
+
+.qb-tbody { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+
+.qb-tname,
+.qb-tile .kit-name {
+  font: 400 30px/1.05 var(--cap);
+  letter-spacing: 0.01em;
+  text-transform: uppercase;
+}
+
+.qb-tflow { font: italic 400 15px/1.4 var(--serif); color: var(--mid); margin: 0; }
+
+.qb-tflags { font: 700 15px var(--mono); margin: 0; }
+
+.qb-trow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.qb-settings {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 44px;
+  min-width: 44px;
+  padding: 0 16px;
+  border: 1px solid var(--ink);
+  border-radius: 999px;
+  font: 700 15px var(--mono);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.qb-gring {
+  background: var(--coral) !important;
+  border-color: var(--coral) !important;
+  color: #2a1712 !important;
+  font-family: var(--cap);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.qb-cancel {
+  background: var(--butter) !important;
+  border-color: #c9a100 !important;
+  color: #2a1712 !important;
+  font-family: var(--cap);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.qb-addwrap {
+  margin: 8px 0 8px;
+  border-top: 1px solid var(--ink);
+  padding-top: 20px;
+  display: flex;
+  justify-content: center;
+}
+
+.qb-addwrap .add-phone {
+  min-height: 56px;
+  padding: 0 28px;
+  border: 1px dashed var(--ink);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  box-shadow: none;
+  font-family: var(--cap);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  font-size: 19px;
+  font-weight: 400;
+}
+
+.qb-signin {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--paper);
+}
+
+.qb-signin-main {
+  flex: 1;
+  display: grid;
+  gap: 28px;
+  align-content: center;
+  max-width: 920px;
+  margin: 0 auto;
+  padding: 32px 24px 48px;
+  width: 100%;
+}
+
+.qb-hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 12px; }
+
+.qb-hero h1 {
+  font: italic 400 28px/1.25 var(--serif);
+  text-transform: none;
+  letter-spacing: 0;
+}
+
+.qb-form { display: flex; flex-direction: column; gap: 16px; width: min(100%, 420px); margin: 0 auto; }
+
+.qb-form label { font: 700 15px var(--mono); letter-spacing: 0.08em; text-transform: uppercase; }
+
+.qb-confetti { position: relative; height: 0; }
+
+.qb-confetti i {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 10px;
+  height: 14px;
+  border-radius: 2px;
+}
+
+.qb-ticker {
+  overflow: hidden;
+  border-top: 1px solid var(--ink);
+  border-bottom: 1px solid var(--ink);
+  background: var(--butter);
+  height: 48px;
+}
+
+.qb-track {
+  display: flex;
+  gap: 24px;
+  white-space: nowrap;
+  align-items: center;
+  height: 48px;
+  font: 700 15px var(--mono);
+}
+
+.qb-note {
+  font: italic 400 16px/1.5 var(--serif);
+  color: var(--mid);
+  border-left: 3px solid var(--pink);
+  padding: 2px 0 2px 14px;
+  margin: 16px 0 0;
+}
+
+.qb-caption {
+  font: italic 400 16px/1.45 var(--serif);
+  color: var(--mid);
+  margin: 8px 0 0;
+}
+
+.flow-share {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 16px;
+  margin-top: 8px;
+  border-top: 1px solid var(--ink);
+  padding-top: 8px;
+}
+
+.flow-share .qb-caption { margin: 0; }
+
+.flow-picker { margin-top: 12px; }
+.flow-picker ul { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.flow-picker li .inline-flex, .flow-picker > .inline-flex { min-height: 44px; }
+
+.qb-add-step {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  margin-top: 16px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ink);
+}
+
+.qb-add-step .qb-caption { margin: 0; }
+
+.qb-add-step-btn:disabled {
+  opacity: 1;
+  cursor: not-allowed;
+  border-style: dashed;
+  min-height: 44px;
+  font-family: var(--cap);
+  font-weight: 400;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.qb-preview .step { margin-top: 8px; }
+.qb-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.qb-chips .nav-link { border: 1px solid var(--ink); background: transparent; cursor: pointer; }
+
+.qb-fixed-model {
+  font: 700 15px var(--mono);
+  letter-spacing: 0.04em;
+  margin: 0;
+}
+
+@media (min-width: 900px) {
+  .qb-ribbon {
+    background: repeating-linear-gradient(90deg, var(--pink) 0 40px, var(--yel) 40px 80px, var(--mint) 80px 120px);
+  }
+  .qb-wm { font-size: 21px; }
+  .qb-hed { padding: 48px 0 28px; }
+  .qb-hed h1 { font-size: 96px; }
+  .qb-rule { width: 56px; }
+  .qb-tiles {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    column-gap: 32px;
+  }
+  .qb-tile.kit-row {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    padding: 28px 8px 32px;
+  }
+  .qb-tbody { align-items: center; }
+  .qb-trow { flex-direction: column; }
+  .qb-signin-main { grid-template-columns: 1fr 1fr; align-items: center; }
+}
+
+button.yy-primary,
+.yy-primary {
+  color: #2a1712;
+  background-color: var(--coral);
+}
+
+button.yy-primary:hover { background-color: var(--coral-d); }
+
+input[type="checkbox"],
+input[type="radio"] {
+  width: 44px;
+  height: 44px;
+}
+
+.nav-link {
+  font-family: var(--cap);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  font-size: 16px;
+  font-weight: 400;
+  min-height: 44px;
+}
+
+.nav-link.active { background: var(--ink); color: var(--paper); }

@@ -1,0 +1,32 @@
+{
+  "name": "yada-yada-diy",
+  "private": true,
+  "version": "0.0.0",
+  "description": "LandlineParty DIY Worker: self-hosted backend for programmable landlines (Cloudflare Workers).",
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/dev-setup.mjs && WRANGLER_SEND_METRICS=false wrangler dev -c wrangler.jsonc --local --ip 127.0.0.1 --port 8787",
+    "dev:operator": "node scripts/dev-operator.mjs",
+    "dev:kit-credential": "node scripts/dev-kit-credential.mjs",
+    "typecheck": "wrangler types && tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
+    "types": "wrangler types",
+    "build": "wrangler deploy --dry-run --outdir dist",
+    "test": "vitest run --maxWorkers=4 --testTimeout=60000",
+    "posttest": "npm run test:scripts",
+    "test:scripts": "node --test scripts/node-tests.mjs",
+    "export:recordings": "node scripts/export-recordings.mjs",
+    "build:dashboard": "npm --prefix ../dashboard/dashboard run build:live",
+    "build:dashboard:test": "npm --prefix ../dashboard/dashboard run build:test",
+    "predeploy:check": "node scripts/predeploy-check.mjs",
+    "preview:deploy": "npm run build:dashboard:test && node scripts/dev-setup.mjs --test-config && WRANGLER_SEND_METRICS=false wrangler dev -c wrangler.test.jsonc --local --ip 127.0.0.1 --port 8788 --var OPERATOR_ORIGIN:http://localhost:8788"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "1.6.1",
+    "@msw/cloudflare": "0.2.0",
+    "fflate": "0.8.3",
+    "msw": "3.0.4",
+    "typescript": "5.9.3",
+    "vitest": "4.1.12",
+    "wrangler": "4.159.0"
+  }
+}

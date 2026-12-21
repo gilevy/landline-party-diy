@@ -1,0 +1,61 @@
+# v1.9-rc15 board: ESP32-S3-WROOM-1-N16R8. No secrets belong in this file.
+CONFIG_IDF_TARGET="esp32s3"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+# Two app slots (partitions.csv). Moving a kit from the old single-app table takes one USB flash; NVS stays put.
+CONFIG_PARTITION_TABLE_CUSTOM=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions.csv"
+# A new image boots on trial. It is kept once it reaches the Worker (main/ota.c); a crash or reset before that
+# boots the previous one again.
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
+# An update installs only if it is signed by a key that also signed the image now running (RSA-3072, the scheme
+# espsecure.py sign_data --version 2 makes). This is a check in the firmware only: no secure boot, no flash
+# encryption, no eFuse is ever burned, so the board can always be flashed over USB with any build. The build
+# itself is not signed here: whoever releases it signs the .bin afterwards (docs/OTA.md). An unsigned image
+# running on a kit accepts no update at all.
+CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y
+CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y
+CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y
+# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set
+
+# Console on the board's USB-C (native USB Serial/JTAG on IO19/IO20). The UART header J3 is not fitted.
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+
+# Octal PSRAM is on the module. It holds the audio buffers and the kit core's media region.
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_MODE_OCT=y
+CONFIG_SPIRAM_SPEED_80M=y
+CONFIG_SPIRAM_IGNORE_NOTFOUND=y
+# Required on this module by the rc15 pin map. The boot log must say "ECC is enabled".
+CONFIG_SPIRAM_ECC_ENABLE=y
+
+# Full speed. At 160 MHz the echo canceller's two stages took up to 15 ms of each 20 ms audio frame.
+CONFIG_ESP_DEFAULT_CPU_FREQ_MHZ_240=y
+
+CONFIG_FREERTOS_HZ=1000
+CONFIG_ESP_MAIN_TASK_STACK_SIZE=6144
+# The line task is subscribed. If it hangs, the chip resets; the ring guard has made the pins safe long before.
+CONFIG_ESP_TASK_WDT_TIMEOUT_S=3
+CONFIG_ESP_TASK_WDT_PANIC=y
+# The setup hotspot (main/portal.c), open only while no Wi-Fi is stored. Phones send long request headers.
+CONFIG_ESP_WIFI_SOFTAP_SUPPORT=y
+CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
+CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y
+# TCP windows for the Worker link (Nov 30 2026). IDF's defaults, 5760 bytes (4 segments) each way, made calls choppy
+# once a busy home upload pushed the round trip to Cloudflare from ~16 ms to ~250 ms: a send waits until the socket's
+# free space exceeds half its buffer, so 5760 bytes kept up with the ~36 KB/s call uplink only to a ~80 ms round trip.
+# Sends then blocked for seconds, caller audio was dropped and the downlink credit behind it came late, so the
+# handset ran dry (rc15 and rc22d alike). Now the uplink keeps up to a ~480 ms round trip (34560), and the downlink
+# (24 kHz, ~48 KB/s) to ~480 ms (23040). The trade: up to ~0.5 s of caller audio can wait in the socket instead of
+# being dropped. Only bytes in flight use RAM; `status` shows what is left. The receive mailbox must hold a whole
+# window (WND/MSS + 2), or lwIP drops segments whenever a reader pauses. check_release.py requires all three.
+CONFIG_LWIP_TCP_SND_BUF_DEFAULT=34560
+CONFIG_LWIP_TCP_WND_DEFAULT=23040
+CONFIG_LWIP_TCP_RECVMBOX_SIZE=18
+CONFIG_FREERTOS_CHECK_STACKOVERFLOW_CANARY=y
+CONFIG_HEAP_POISONING_LIGHT=y
+# A crash must reboot rather than hang. board.c ends ring mode first: a software reset does not reset GPIO.
+CONFIG_ESP_SYSTEM_PANIC_PRINT_REBOOT=y
+# This firmware never light-sleeps. IDF's light-sleep GPIO workaround would write every pad's sleep-state settings
+# at start-up, the SPI NAND pins (GPIO38-42, 47) included; with it off, nothing in the image configures those pads.
+# esp/main/pinguard.c refuses to build with it on: an older sdkconfig that has it needs that line changed.
+# CONFIG_ESP_SLEEP_GPIO_RESET_WORKAROUND is not set

@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["@cloudflare/vitest-plugin/types"]
+  },
+  "include": ["./**/*.ts", "./raw.d.ts", "../shared/**/*.ts", "../backend/**/*.ts", "../worker-configuration.d.ts", "../fixtures/**/*.json"]
+}
