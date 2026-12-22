@@ -340,7 +340,8 @@ export async function startLive(env: Env, kitId: string, live: LivePlan, now = D
   )
     .bind(live.agentId, live.callId, kitId, now, now - 3_600_000, STARTS_PER_HOUR)
     .run();
-  return (made.meta.changes ?? 0) === 1 && startAgent(env, live.agentId, live);
+  // The caller may have hung up meanwhile: nobody is there to join.
+  return (made.meta.changes ?? 0) === 1 && !live.room.over && startAgent(env, live.agentId, live);
 }
 
 export async function markLive(env: Env, callId: string, what: "joined_at" | "ended_at"): Promise<void> {
