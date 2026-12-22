@@ -1,4 +1,5 @@
 import { declarations, actionInstruction, type actionsFor } from "./companion";
+import { functionTools, type VoiceFunction } from "../agents/conversation";
 import type { AiVoiceId } from "../../../shared/contracts/integrations";
 import { isVoiceOf } from "../../../shared/contracts/ai-voices";
 import type { AgentLanguage } from "../../../shared/contracts/flow";
@@ -37,6 +38,8 @@ import {
 export interface VoiceCallOptions {
   handset?: boolean;
   actions?: Awaited<ReturnType<typeof actionsFor>>;
+  /** What the voice may do on a personal agent's call. Never together with `actions`. */
+  functions?: VoiceFunction[];
   prompt: string;
   language: AgentLanguage;
   /** One of this agent's own voices (shared/contracts/ai-voices.ts). Null: the agent's default. */
@@ -80,7 +83,7 @@ export function createVoiceSession(provider: AiVoiceId, env: { GEMINI_LIVE_MODEL
       voice: isGeminiLiveVoice(options.voice) ? options.voice : null,
     });
     if (!setup.ok) return setup;
-    Object.assign(setup.message.setup, declarations(options.actions, true));
+    Object.assign(setup.message.setup, declarations(options.actions, true), functionTools(options.functions ?? [], true));
     return {
       ok: true,
       session: {
@@ -105,7 +108,7 @@ export function createVoiceSession(provider: AiVoiceId, env: { GEMINI_LIVE_MODEL
     language: options.language,
     voice: isVoiceOf(provider, options.voice) ? options.voice : null,
   });
-  Object.assign(update.session as object, declarations(options.actions, false));
+  Object.assign(update.session as object, declarations(options.actions, false), functionTools(options.functions ?? [], false));
   return {
     ok: true,
     session: {

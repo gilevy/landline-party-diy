@@ -65,7 +65,7 @@ export async function agentsRoute(request: Request, env: Env, pathname: string, 
   try {
     return await agentsRouteBody(request, env, pathname, deps, caller.operatorId);
   } catch (error) {
-    if (String(error).includes("no such table")) return deps.json(envelope({ error: "not_migrated" }), 503);
+    if (String(error).includes("no such table") || String(error).includes("no such column")) return deps.json(envelope({ error: "not_migrated" }), 503);
     throw error;
   }
 }
@@ -245,7 +245,7 @@ async function agentLog(env: Env, agentId: string): Promise<Record<string, unkno
     .bind(agentId, LOG_ROWS)
     .all<{ message_id: string; kit_id: string; direction: string; body: string; created_at: number }>();
   return {
-    calls: calls.results.map((row) => ({ ...callView(row), reason: row.reason, question: row.question })),
+    calls: calls.results.map((row) => ({ ...callView(row), reason: row.reason, question: row.question, brief: row.brief ?? null })),
     messages: messages.results.map((row) => ({
       messageId: row.message_id,
       kitId: row.kit_id,
