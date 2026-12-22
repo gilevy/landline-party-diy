@@ -6,9 +6,29 @@ This has been tested with a simulated phone only, never on a real one. In partic
 
 ## Set it up
 
-You need migrations `0022` and `0023` applied, and speech set up on the Worker (the `AI` and `TTS_CACHE` bindings, as for Say a message). `wrangler.test.jsonc` must send `/mcp` to the Worker: `assets.run_worker_first` includes it, and `npm run predeploy:check` looks for it.
+You need migrations `0022` to `0024` applied, and speech set up on the Worker (the `AI` and `TTS_CACHE` bindings, as for Say a message). `wrangler.test.jsonc` must send `/mcp`, `/oauth/*` and `/.well-known/*` to the Worker: `assets.run_worker_first` includes them, and `npm run predeploy:check` looks for it.
 
-Every phone starts closed to agents, and a new agent starts with no phones. You open both. In `worker/`:
+Every phone starts closed to agents, and a new agent starts with no phones. You open both.
+
+There are two ways to connect an agent. An app that signs in needs only the address below. One that takes a token needs you to make it.
+
+### An app that signs in
+
+In the app (ChatGPT or Claude, say), add a custom MCP server or connector with the address `https://<your-worker>/mcp`. It sends you to your own dashboard. Sign in there, then choose the agent's name, its phones and what it may do, and press **Connect**. If a phone you choose is still closed to agents, connecting opens it, and the page says so.
+
+Check the address that the page says access goes to. Any app can call itself ChatGPT, but it cannot make that address `chatgpt.com`. If you did not just start this yourself, choose **Don't connect**.
+
+- The app's access lasts an hour at a time and it renews it by itself. If it stays away for 90 days, its access expires.
+- Connecting the same app again under the same name replaces its phones and permissions, and does not make a second agent. If someone had told it to stop calling, it stays paused until you run `resume`.
+- `revoke <agent_id>` ends it at once.
+- If an old sign-in is used a second time, which is what a stolen one looks like, the Worker signs that agent out and you connect it again.
+- The app must support PKCE and dynamic client registration. The Worker does not read client metadata documents, because it would have to fetch an address that a stranger chose.
+
+This follows what ChatGPT and Claude document. It has not been tried with either, or with Gemini.
+
+### An agent that takes a token
+
+In `worker/`:
 
 ```sh
 export WORKER_URL=https://<your-worker> OPERATOR_USERNAME=... OPERATOR_PASSWORD=...
@@ -25,7 +45,7 @@ Then give the token to the agent. With Claude Code:
 claude mcp add --transport http landline https://<your-worker>/mcp --header "Authorization: Bearer <token>"
 ```
 
-Any MCP client that can send a bearer header over Streamable HTTP should work the same way. Clients that can only sign in with OAuth cannot connect yet. That includes ChatGPT, whose custom MCP servers cannot send a pasted token.
+Any MCP client that can send a bearer header over Streamable HTTP should work the same way.
 
 ## What the agent can do
 
@@ -93,7 +113,7 @@ Calls and unread messages are deleted after 30 days, and messages 7 days after t
 
 ## Not built yet
 
-- Signing in with OAuth. A pasted token is the only way to connect.
+- Client metadata documents, and apps that need a client secret to sign in.
 - A page for this in the dashboard. The script above and `/v0/agents` are the only controls.
 - An agent staying on the line during a call, or ringing back when a reply arrives.
 - Waking an agent when a message arrives.

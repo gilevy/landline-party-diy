@@ -19,6 +19,7 @@ import migration15 from "../backend/migrations/0015_saved_numbers_and_texts.sql?
 import migration17 from "../backend/migrations/0017_alarms.sql?raw";
 import migration22 from "../backend/migrations/0022_personal_agents.sql?raw";
 import migration23 from "../backend/migrations/0023_agent_conversations.sql?raw";
+import migration24 from "../backend/migrations/0024_agent_sign_in.sql?raw";
 import { accepts, answerFrom, askHousehold, readCall, unclear, wantsStop, type AgentCallPlan } from "../backend/src/agents/calls";
 import { agentForBearer, asksForSecret, sweepAgentRecords, withinHours, withoutDigitRuns } from "../backend/src/agents/grants";
 import { leaveMessage } from "../backend/src/agents/messages";
@@ -154,7 +155,7 @@ let heard = "";
 let failSpeech: ((text: string) => boolean) | null = null;
 
 beforeAll(async () => {
-  for (const sql of [migration1, migration2, migration3, migration4, migration5, migration6, migration7, migration8, migration9, migration10, migration11, migration12, migration13, migration14, migration15, migration17, migration22, migration23]) {
+  for (const sql of [migration1, migration2, migration3, migration4, migration5, migration6, migration7, migration8, migration9, migration10, migration11, migration12, migration13, migration14, migration15, migration17, migration22, migration23, migration24]) {
     await applySql(sql);
   }
   const setup = await workerFetch("/v0/setup/operator", {
@@ -176,7 +177,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const table of ["personal_agent", "personal_agent_phone", "agent_phone_setting", "agent_call", "agent_message", "agent_request", "login_throttle", "call_log"]) {
+  for (const table of ["personal_agent", "personal_agent_phone", "agent_phone_setting", "agent_call", "agent_message", "agent_request", "agent_token", "login_throttle", "call_log"]) {
     await env.CONFIG_DB.prepare(`DELETE FROM ${table}`).run();
   }
   (await apiTestHooks()).resetDeviceLookups();
@@ -342,7 +343,9 @@ describe("signing in to /mcp", () => {
     for (const bad of [null, wrong, token.slice(0, -1), "not a token"]) {
       const response = await mcp(bad, "tools/list");
       expect(response.status).toBe(401);
-      expect(response.headers.get("www-authenticate")).toBe("Bearer");
+      expect(response.headers.get("www-authenticate")).toBe(
+        `Bearer ${bad === null ? "" : 'error="invalid_token", '}resource_metadata="${ORIGIN}/.well-known/oauth-protected-resource/mcp", scope="messages ring"`,
+      );
       expect(await response.json()).toEqual({ error: "unauthorized" });
     }
     await env.CONFIG_DB.prepare("UPDATE personal_agent SET expires_at = ?").bind(Date.now() - 1).run();
@@ -405,6 +408,212 @@ describe("signing in to /mcp", () => {
     expect(older.status).toBe(200);
     expect(older.headers.get("mcp-session-id")).toBeNull();
     expect(await older.text()).toContain("landlineparty-diy");
+  });
+});
+
+describe("signing in with OAuth", () => {
+  const BACK = "https://chatgpt.example/callback";
+  const VERIFIER = "v".repeat(43);
+
+  async function register(body: Record<string, unknown> = {}): Promise<{ status: number; body: Record<string, any> }> {
+    const response = await workerFetch("/oauth/register", { method: "POST", body: JSON.stringify({ client_name: "ChatGPT", redirect_uris: [BACK], ...body }) });
+    return { status: response.status, body: (await response.json()) as Record<string, any> };
+  }
+
+  async function query(changes: Record<string, string | null> = {}): Promise<string> {
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(VERIFIER)));
+    const challenge = btoa(String.fromCharCode(...digest)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const fields = { response_type: "code", client_id: (await register()).body.client_id as string, redirect_uri: BACK, state: "st&te", code_challenge: challenge, code_challenge_method: "S256", resource: `${ORIGIN}/mcp`, ...changes };
+    return new URLSearchParams(Object.entries(fields).filter((entry): entry is [string, string] => entry[1] !== null)).toString();
+  }
+
+  async function connect(step: string, body: Record<string, unknown>): Promise<{ status: number; body: Record<string, any> }> {
+    const response = await post(`/v0/agents/connect${step}`, body);
+    return { status: response.status, body: (await response.json()) as Record<string, any> };
+  }
+
+  async function approved(changes: Record<string, unknown> = {}): Promise<{ code: string; clientId: string }> {
+    const asked = await query();
+    const answer = await connect("/approve", { query: asked, name: "ChatGPT", kitIds: [KIT], scopes: ["messages", "ring"], ...changes });
+    expect(answer.status).toBe(200);
+    const url = new URL(answer.body.redirect as string);
+    expect(url.origin + url.pathname).toBe(BACK);
+    expect(url.searchParams.get("state")).toBe("st&te");
+    expect(url.searchParams.get("iss")).toBe(ORIGIN);
+    return { code: url.searchParams.get("code") ?? "", clientId: new URLSearchParams(asked).get("client_id") ?? "" };
+  }
+
+  async function trade(fields: Record<string, string>): Promise<{ status: number; body: Record<string, any> }> {
+    const response = await workerFetch("/oauth/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(fields).toString() });
+    expect(response.headers.get("cache-control")).toBe("no-store");
+    return { status: response.status, body: (await response.json()) as Record<string, any> };
+  }
+
+  const tradeCode = ({ code, clientId }: { code: string; clientId: string }, changes: Record<string, string> = {}) =>
+    trade({ grant_type: "authorization_code", code, client_id: clientId, redirect_uri: BACK, code_verifier: VERIFIER, resource: `${ORIGIN}/mcp`, ...changes });
+  const refresh = (token: string, clientId: string) => trade({ grant_type: "refresh_token", refresh_token: token, client_id: clientId });
+  const works = async (token: string) => (await mcp(token, "tools/list")).status === 200;
+
+  it("says where to sign in, and names one server, one resource and PKCE", async () => {
+    for (const path of ["", "/mcp"]) {
+      expect(await (await workerFetch(`/.well-known/oauth-protected-resource${path}`)).json()).toMatchObject({ resource: `${ORIGIN}/mcp`, authorization_servers: [ORIGIN] });
+    }
+    expect(await (await workerFetch("/.well-known/oauth-authorization-server")).json()).toMatchObject({
+      issuer: ORIGIN,
+      code_challenge_methods_supported: ["S256"],
+      token_endpoint_auth_methods_supported: ["none"],
+      authorization_response_iss_parameter_supported: true,
+    });
+  });
+
+  it("registers an app without storing it, and only with addresses a code may go to", async () => {
+    const first = await register();
+    expect(first.status).toBe(201);
+    expect(first.body).toMatchObject({ client_name: "ChatGPT", redirect_uris: [BACK], token_endpoint_auth_method: "none" });
+    expect((await register()).body.client_id).toBe(first.body.client_id);
+    for (const address of ["http://chatgpt.example/cb", "javascript:alert(1)", "https://a.example/#x", "https://user@a.example/", "cursor://cb", 7]) {
+      expect((await register({ redirect_uris: [address] })).body, String(address)).toEqual({ error: "invalid_redirect_uri" });
+    }
+    expect((await register({ redirect_uris: Array.from({ length: 10 }, (_, index) => `https://a.example/${"x".repeat(300)}${index}`) })).body).toEqual({ error: "invalid_client_metadata" });
+  });
+
+  it("shows the owner who is asking and where access goes, and needs their session", async () => {
+    const asked = await query({ scope: "ring offline_access" });
+    const shown = await connect("", { query: `?${asked}` });
+    expect(shown.body).toMatchObject({ clientName: "ChatGPT", suggestedName: "ChatGPT", returnsTo: "chatgpt.example", scopes: ["ring"] });
+    expect(shown.body.phones.map((phone: { kitId: string }) => phone.kitId).sort()).toEqual([KIT, OTHER_KIT].sort());
+    const kept = cookie;
+    cookie = "";
+    for (const step of ["", "/approve", "/deny"]) expect((await connect(step, { query: asked })).status).toBe(401);
+    cookie = kept;
+  });
+
+  it("never sends the browser to an address that was not registered, and tells the app what else is wrong", async () => {
+    const untrusted: Record<string, string | null>[] = [{ client_id: "llp_client_abc" }, { client_id: null }, { redirect_uri: "https://evil.example/cb" }, { redirect_uri: `${BACK}/more` }, { redirect_uri: null }];
+    for (const changes of untrusted) {
+      const answer = await connect("", { query: await query(changes) });
+      expect(answer.status).toBe(400);
+      expect(answer.body.redirect).toBeUndefined();
+    }
+    expect((await connect("", { query: `${await query()}&redirect_uri=https%3A%2F%2Fevil.example` })).body).toMatchObject({ error: "invalid_request" });
+    for (const [changes, error] of [
+      [{ response_type: "token" }, "unsupported_response_type"],
+      [{ code_challenge: null }, "invalid_request"],
+      [{ code_challenge_method: "plain" }, "invalid_request"],
+      [{ resource: "https://elsewhere.example/mcp" }, "invalid_target"],
+    ] as const) {
+      const answer = await connect("/approve", { query: await query(changes), name: "ChatGPT", kitIds: [KIT], scopes: ["ring"] });
+      expect(answer.status).toBe(400);
+      expect(new URL(answer.body.redirect as string).searchParams.get("error")).toBe(error);
+    }
+    const denied = new URL((await connect("/deny", { query: await query() })).body.redirect as string);
+    expect(Object.fromEntries(denied.searchParams)).toEqual({ error: "access_denied", state: "st&te", iss: ORIGIN });
+    expect(await env.CONFIG_DB.prepare("SELECT COUNT(*) AS n FROM agent_token").first("n")).toBe(0);
+  });
+
+  it("lets an app on this computer come back on any port, but not at another path", async () => {
+    const { client_id } = (await register({ redirect_uris: ["http://localhost/callback"] })).body;
+    expect((await connect("", { query: await query({ client_id, redirect_uri: "http://localhost:3118/callback" }) })).body.returnsTo).toBe("localhost:3118");
+    expect((await connect("", { query: await query({ client_id, redirect_uri: "http://localhost:3118/other" }) })).status).toBe(400);
+  });
+
+  it("trades a code for tokens that work on /mcp, keeps only hashes, and opens a closed phone", async () => {
+    await openPhone({ access: "messages" }, OTHER_KIT);
+    const given = await approved({ kitIds: [KIT, OTHER_KIT] });
+    expect(await env.CONFIG_DB.prepare("SELECT COUNT(*) AS n FROM personal_agent").first("n")).toBe(0);
+    const traded = await tradeCode(given);
+    expect(traded.status).toBe(200);
+    expect(traded.body).toMatchObject({ token_type: "Bearer", expires_in: 3600, scope: "messages ring" });
+    const phones = (await tool(traded.body.access_token, "list_phones")).data.phones as { phone: string; accepts: string }[];
+    expect(Object.fromEntries(phones.map((phone) => [phone.phone, phone.accepts]))).toEqual({ [KIT]: "rings", [OTHER_KIT]: "messages" });
+    expect(await works(traded.body.refresh_token)).toBe(false);
+    const stored = JSON.stringify([(await env.CONFIG_DB.prepare("SELECT * FROM agent_token").all()).results, (await env.CONFIG_DB.prepare("SELECT * FROM personal_agent").all()).results]);
+    for (const secret of [given.code, traded.body.access_token, traded.body.refresh_token]) expect(stored).not.toContain(String(secret).split("_").at(-1));
+    const listed = (await (await workerFetch("/v0/agents", { headers: { cookie } })).json()) as { agents: Record<string, unknown>[] };
+    expect(listed.agents[0]).toMatchObject({ name: "ChatGPT", signedInFrom: "ChatGPT", state: "active" });
+  });
+
+  it("refuses a code with the wrong verifier, app, address or resource, after its time, and then for good", async () => {
+    const other = (await register({ client_name: "Other" })).body.client_id as string;
+    const wrong: Record<string, string>[] = [{ code_verifier: "w".repeat(43) }, { client_id: other }, { redirect_uri: "https://chatgpt.example/else" }];
+    for (const changes of wrong) {
+      const given = await approved();
+      expect((await tradeCode(given, changes)).body).toEqual({ error: "invalid_grant" });
+      expect((await tradeCode(given)).body).toEqual({ error: "invalid_grant" });
+    }
+    expect((await tradeCode(await approved(), { resource: "https://elsewhere.example/mcp" })).body).toEqual({ error: "invalid_target" });
+    const late = await approved();
+    await env.CONFIG_DB.prepare("UPDATE agent_token SET expires_at = ?").bind(Date.now() - 1).run();
+    expect((await tradeCode(late)).body).toEqual({ error: "invalid_grant" });
+    expect(await env.CONFIG_DB.prepare("SELECT COUNT(*) AS n FROM personal_agent").first("n")).toBe(0);
+  });
+
+  it("signs the agent out when a code is used twice", async () => {
+    const given = await approved();
+    const { access_token } = (await tradeCode(given)).body;
+    expect(await works(access_token)).toBe(true);
+    expect((await tradeCode(given)).status).toBe(400);
+    expect(await works(access_token)).toBe(false);
+  });
+
+  it("renews access, allows a lost response, and signs the agent out when an old refresh token comes back later", async () => {
+    const given = await approved();
+    const first = (await tradeCode(given)).body;
+    await env.CONFIG_DB.prepare("UPDATE agent_token SET expires_at = ? WHERE kind = 'access'").bind(Date.now() - 1).run();
+    expect(await works(first.access_token)).toBe(false);
+    expect((await refresh(first.refresh_token, (await register({ client_name: "Other" })).body.client_id)).status).toBe(400);
+    expect((await refresh(first.refresh_token, given.clientId)).status).toBe(200);
+    const again = await refresh(first.refresh_token, given.clientId);
+    expect(await works(again.body.access_token)).toBe(true);
+    await env.CONFIG_DB.prepare("UPDATE agent_token SET used_at = used_at - 61000 WHERE used_at IS NOT NULL").run();
+    expect((await refresh(first.refresh_token, given.clientId)).body).toEqual({ error: "invalid_grant" });
+    expect(await works(again.body.access_token)).toBe(false);
+    expect((await refresh(again.body.refresh_token, given.clientId)).status).toBe(400);
+  });
+
+  it("keeps an agent in use signed in past 90 days, and refuses one that ran out or was revoked", async () => {
+    const given = await approved();
+    const first = (await tradeCode(given)).body;
+    const set = (at: number) => env.CONFIG_DB.prepare("UPDATE personal_agent SET expires_at = ?").bind(at).run();
+    await set(Date.now() + 60_000);
+    const second = (await refresh(first.refresh_token, given.clientId)).body;
+    expect(Number(await env.CONFIG_DB.prepare("SELECT expires_at FROM personal_agent").first("expires_at"))).toBeGreaterThan(Date.now() + 89 * 86_400_000);
+    await set(Date.now() - 1);
+    expect(await works(second.access_token)).toBe(false);
+    expect((await refresh(second.refresh_token, given.clientId)).status).toBe(400);
+    const agentId = await env.CONFIG_DB.prepare("SELECT agent_id FROM personal_agent").first<string>("agent_id");
+    await post(`/v0/agents/${agentId}/renew`, {});
+    const third = (await refresh(second.refresh_token, given.clientId)).body;
+    expect(await works(third.access_token)).toBe(true);
+    await post(`/v0/agents/${agentId}/revoke`, {});
+    expect(await works(third.access_token)).toBe(false);
+    expect((await refresh(third.refresh_token, given.clientId)).status).toBe(400);
+  });
+
+  it("gives an app that signs in again the same agent, with the new phones, still paused, and not another name's", async () => {
+    const first = (await tradeCode(await approved())).body;
+    await env.CONFIG_DB.prepare("UPDATE personal_agent SET paused_at = 1").run();
+    const second = (await tradeCode(await approved({ name: "chatgpt", kitIds: [OTHER_KIT], scopes: ["messages"] }))).body;
+    expect(await works(first.access_token)).toBe(false);
+    const seen = (await tool(second.access_token, "list_phones")).data;
+    expect(seen.paused).toBe(true);
+    expect(seen.phones.map((phone: { phone: string }) => phone.phone)).toEqual([OTHER_KIT]);
+    await tradeCode(await approved({ name: "Robin's helper" }));
+    expect(await env.CONFIG_DB.prepare("SELECT COUNT(*) AS n FROM personal_agent").first("n")).toBe(2);
+  });
+
+  it("throttles bad trades from an address without holding up a good one, and sweeps what has run out", async () => {
+    const given = await approved();
+    const statuses: number[] = [];
+    for (let index = 0; index < 22; index += 1) {
+      if (index % 5 === 0) (await apiTestHooks()).resetDeviceLookups();
+      statuses.push((await tradeCode({ ...given, code: "llp_code_wrong" })).status);
+    }
+    expect(statuses.slice(18)).toEqual([400, 400, 429, 429]);
+    (await apiTestHooks()).resetDeviceLookups();
+    expect((await tradeCode(given)).status).toBe(200);
+    await sweepAgentRecords(env, Date.now() + 2 * 3_600_000);
+    expect((await env.CONFIG_DB.prepare("SELECT kind FROM agent_token").all()).results).toEqual([{ kind: "refresh" }]);
   });
 });
 

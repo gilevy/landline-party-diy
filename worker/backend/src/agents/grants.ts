@@ -33,7 +33,8 @@ export const REQUEST_REPEAT_MS = DAY_MS;
 
 /** Fixed, so a leaked token can be recognized by a secret scanner. */
 export const AGENT_TOKEN_PREFIX = "llp_agent_";
-const AGENT_TOKEN = /^llp_agent_[0-9a-f]{64}$/;
+/** A token the owner pasted, or one the agent got by signing in (sign-in.ts). */
+const AGENT_TOKEN = /^llp_(agent|access)_[0-9a-f]{64}$/;
 
 export interface PersonalAgent {
   agentId: string;
@@ -66,24 +67,25 @@ export function refused(error: string, message: string): Refused {
 }
 
 /** Hashed apart from every other credential, as a paired computer's token is. */
-function tokenHash(token: string): Promise<string> {
+export function secretHash(token: string): Promise<string> {
   return sha256Hex(`agent:${token}`);
 }
 
 export async function mintAgentToken(): Promise<{ token: string; hash: string; hint: string }> {
   const token = `${AGENT_TOKEN_PREFIX}${randomHex(32)}`;
-  return { token, hash: await tokenHash(token), hint: token.slice(-4) };
+  return { token, hash: await secretHash(token), hint: token.slice(-4) };
 }
 
 /** The agent an `Authorization: Bearer` header belongs to; null for a missing, unknown, expired or revoked token. */
 export async function agentForBearer(env: Env, header: string | null, now = Date.now()): Promise<PersonalAgent | null> {
   const token = /^Bearer +(\S+)$/i.exec(header ?? "")?.[1] ?? "";
   if (!AGENT_TOKEN.test(token)) return null;
+  const which = token.startsWith("llp_access_") ? "agent_id = (SELECT agent_id FROM agent_token WHERE token_hash = ?1 AND kind = 'access' AND expires_at > ?2)" : "token_hash = ?1";
   const row = await env.CONFIG_DB.prepare(
     `SELECT agent_id, name, scopes, share_answers, rings_per_hour, rings_per_day, paused_at
-     FROM personal_agent WHERE token_hash = ? AND revoked_at IS NULL AND expires_at > ?`,
+     FROM personal_agent WHERE ${which} AND revoked_at IS NULL AND expires_at > ?2`,
   )
-    .bind(await tokenHash(token), now)
+    .bind(await secretHash(token), now)
     .first<{ agent_id: string; name: string; scopes: string; share_answers: number; rings_per_hour: number; rings_per_day: number; paused_at: number | null }>();
   if (!row) return null;
   return {
@@ -227,6 +229,7 @@ export async function sweepAgentRecords(env: Env, now = Date.now()): Promise<voi
       env.CONFIG_DB.prepare("DELETE FROM agent_message WHERE created_at <= ? OR read_at <= ?").bind(now - AGENT_RECORD_MS, now - READ_MESSAGE_MS),
       env.CONFIG_DB.prepare("DELETE FROM agent_request WHERE created_at <= ?").bind(now - REQUEST_REPEAT_MS),
     ]);
+    await env.CONFIG_DB.prepare("DELETE FROM agent_token WHERE expires_at <= ?").bind(now).run();
   } catch {
     // Not migrated yet, or the database is away: the next hour tries again.
   }

@@ -19,7 +19,7 @@ const HINTS = {
   sign_in_refused: "check OPERATOR_USERNAME and OPERATOR_PASSWORD, and that OPERATOR_ORIGIN matches the Worker's",
   refused: "the Worker refused the session or origin: check OPERATOR_ORIGIN",
   not_found: "no such agent or phone, or this Worker is older and has no agent routes",
-  not_migrated: "apply migrations 0022 and 0023 first",
+  not_migrated: "apply migrations 0022 to 0024 first",
   limit_reached: "revoke an agent first",
   invalid_agent: "a name of up to 40 characters, --can from messages,ring, and --days from 1 to 365",
   invalid_phone_setting: "rings, messages or off, with times as HH:MM",
@@ -58,7 +58,7 @@ async function call(path, body) {
 }
 
 const line = (...parts) => process.stdout.write(`${parts.join("\t")}\n`);
-const agentLine = (agent) => line(agent.agentId, agent.name, agent.state, agent.scopes.join(","), agent.kitIds.join(","), `...${agent.tokenHint}`, `until ${agent.expiresAt.slice(0, 10)}`);
+const agentLine = (agent) => line(agent.agentId, agent.name, agent.state, agent.scopes.join(","), agent.kitIds.join(","), agent.signedInFrom ? `signed in from ${agent.signedInFrom}` : `...${agent.tokenHint}`, `until ${agent.expiresAt.slice(0, 10)}`);
 const phoneLine = (phone, zone) =>
   line(phone.kitId, phone.name, phone.access, ...(phone.access === "rings" ? [`${phone.from}-${phone.to}${zone ? ` ${zone}` : ""}`, `${phone.ringsPerHour}/hour ${phone.ringsPerDay}/day`] : []), phone.shareAnswers ? "shares answers" : "");
 

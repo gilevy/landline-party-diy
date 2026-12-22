@@ -61,7 +61,7 @@
     "directory": "../dashboard/dashboard/dist-live",
     "not_found_handling": "single-page-application",
     // `/.well-known/*` too: an MCP client looking for sign-in details there must get a 404, not the dashboard page.
-    "run_worker_first": ["/v0/*", "/mcp", "/.well-known/*"]
+    "run_worker_first": ["/v0/*", "/mcp", "/.well-known/*", "/oauth/*"]
   },
   // Workers AI on the owner's own account: typed Play/Gather text is synthesized with @cf/deepgram/aura-1.
   "ai": { "binding": "AI" },

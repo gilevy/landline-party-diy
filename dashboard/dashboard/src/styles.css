@@ -1444,6 +1444,11 @@ button.yy-primary:hover, .yy-primary:hover { background-color: var(--coral-d); }
 #step-editor-title { font: 650 22px/1.2 var(--sans); letter-spacing: -0.01em; }
 .editor-banner, .sample-tag { font-size: 14px; }
 .qb-form label { font: 600 14px var(--sans); letter-spacing: 0; text-transform: none; }
+.connect-agent fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.connect-agent legend { padding: 0; margin-bottom: 6px; font: 600 14px var(--sans); }
+.connect-agent .connect-choice { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; font-weight: 400; }
+.connect-choice input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; }
+.connect-actions { display: flex; flex-wrap: wrap; gap: 10px; }
 .panel-warning { margin: 0; padding: 10px 16px; font-size: 14px; background: var(--yellow-tint); border-bottom: 1px solid var(--line); }
 
 /* Integrations: one card per catalog entry, grouped by what it is for. Coming-soon cards are quieter. */

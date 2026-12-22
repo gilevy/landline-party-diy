@@ -1,9 +1,9 @@
 import { CONTRACT_REVISION, CONTRACT_VERSION } from "../../../shared/contracts/version";
-import { randomHex } from "../http/passwords";
 import { householdTimeZone } from "../local-time";
 import { callView, cancelOpenCalls, cancelPhoneCalls } from "./calls";
 import { AGENT_LIMITS, AGENT_SCOPES, PHONE_ACCESS, mintAgentToken, pauseAgent, scopesOf, wordsToSpeak, type PhoneAccess } from "./grants";
 import { addToInbox } from "./messages";
+import { agentFor, approve, insertAgent, readConnectRequest, returnTo, suggestedName, type GrantInput } from "./sign-in";
 
 /**
  * The owner's side of personal agents: make a grant and its token, open phones to agents, see what each agent did, and
@@ -14,6 +14,9 @@ import { addToInbox } from "./messages";
  *   GET  /v0/agents/:id                   one agent, its calls (the ring log) and its messages
  *   POST /v0/agents/:id/pause | /resume | /revoke
  *   POST /v0/agents/:id/renew             { expiresInDays? }: the same token works for that long from now
+ *   POST /v0/agents/connect               { query }: what an app that wants to sign in asks for, and the phones to choose from
+ *   POST /v0/agents/connect/approve       { query, name, kitIds, scopes, shareAnswers? }: where to send the browser
+ *   POST /v0/agents/connect/deny          { query }: the same, with a no
  *   POST /v0/agents/:id/messages          { kitId, text }: a household message for the agent to read
  *   POST /v0/agents/phones/:kitId         { access, from?, to?, ringsPerHour?, ringsPerDay?, shareAnswers? }
  */
@@ -43,6 +46,7 @@ interface AgentRow {
   expires_at: number;
   paused_at: number | null;
   revoked_at: number | null;
+  client_name: string | null;
 }
 
 interface PhoneSettingRow {
@@ -88,14 +92,15 @@ async function agentsRouteBody(request: Request, env: Env, pathname: string, dep
   if (pathname === "/v0/agents") {
     const input = parseAgent(await deps.readBody(request, 4096));
     if (!input) return reply({ error: "invalid_agent" }, 400);
-    const known = await env.CONFIG_DB.prepare(`SELECT COUNT(*) AS n FROM kit WHERE kit_id IN (${input.kitIds.map(() => "?").join(", ")})`)
-      .bind(...input.kitIds)
-      .first<{ n: number }>();
-    if (known?.n !== input.kitIds.length) return reply({ error: "not_found", missing: "kit" }, 404);
+    if (!(await phonesExist(env, input.kitIds))) return reply({ error: "not_found", missing: "kit" }, 404);
     const made = await createAgent(env, input, operatorId);
     if (!made) return reply({ error: "limit_reached", max: AGENT_LIMITS.maxAgents }, 409);
     await deps.note(env, "personal_agent_created");
     return reply({ agent: (await listAgents(env, made.agentId))[0], token: made.token }, 201);
+  }
+
+  if (pathname === "/v0/agents/connect" || pathname === "/v0/agents/connect/approve" || pathname === "/v0/agents/connect/deny") {
+    return await connectRoute(env, pathname, record(await deps.readBody(request, 8192)), operatorId, reply);
   }
 
   const phone = /^\/v0\/agents\/phones\/([^/]{1,64})$/.exec(pathname);
@@ -143,6 +148,7 @@ async function agentsRouteBody(request: Request, env: Env, pathname: string, dep
     await env.CONFIG_DB.batch([
       env.CONFIG_DB.prepare("UPDATE personal_agent SET revoked_at = ? WHERE agent_id = ?").bind(Date.now(), agentId),
       env.CONFIG_DB.prepare("DELETE FROM agent_message WHERE agent_id = ?").bind(agentId),
+      env.CONFIG_DB.prepare("DELETE FROM agent_token WHERE agent_id = ?").bind(agentId),
     ]);
     await cancelOpenCalls(env, agentId);
     await deps.note(env, "personal_agent_revoked");
@@ -150,15 +156,45 @@ async function agentsRouteBody(request: Request, env: Env, pathname: string, dep
   return reply({ agent: (await listAgents(env, agentId))[0] });
 }
 
-type Limits = { ringsPerHour: number; ringsPerDay: number };
-
-interface AgentInput extends Limits {
-  name: string;
-  kitIds: string[];
-  scopes: string[];
-  shareAnswers: boolean;
-  days: number;
+async function phonesExist(env: Env, kitIds: string[]): Promise<boolean> {
+  const known = await env.CONFIG_DB.prepare(`SELECT COUNT(*) AS n FROM kit WHERE kit_id IN (${kitIds.map(() => "?").join(", ")})`)
+    .bind(...kitIds)
+    .first<{ n: number }>();
+  return known?.n === kitIds.length;
 }
+
+/** The connect page: an app sent the owner here to approve it. Everything it asked for is read again at each step. */
+async function connectRoute(env: Env, pathname: string, body: Record<string, unknown> | null, operatorId: string, reply: (body: Record<string, unknown>, status?: number) => Response): Promise<Response> {
+  const asked = readConnectRequest(env, typeof body?.query === "string" ? body.query : "");
+  if (!asked.ok) return reply({ error: asked.error, ...(asked.redirect ? { redirect: asked.redirect } : {}) }, 400);
+  const { client, clientId, redirectUri, scopes } = asked.request;
+  if (pathname.endsWith("/deny")) return reply({ redirect: returnTo(env, asked.request, { error: "access_denied" }) });
+  if (pathname.endsWith("/connect")) {
+    const phones = await listPhoneSettings(env);
+    return reply({ clientName: client.name, suggestedName: suggestedName(client), returnsTo: new URL(redirectUri).host, scopes, phones });
+  }
+  const input = parseAgent({ name: body?.name, kitIds: body?.kitIds, scopes: body?.scopes, shareAnswers: body?.shareAnswers });
+  if (!input) return reply({ error: "invalid_agent" }, 400);
+  if (!(await phonesExist(env, input.kitIds))) return reply({ error: "not_found", missing: "kit" }, 404);
+  const held = await env.CONFIG_DB.prepare("SELECT COUNT(*) AS n FROM personal_agent WHERE revoked_at IS NULL").first<{ n: number }>();
+  if ((held?.n ?? 0) >= AGENT_LIMITS.maxAgents && !(await agentFor(env, clientId, input.name))) return reply({ error: "limit_reached", max: AGENT_LIMITS.maxAgents }, 409);
+  const code = await approve(env, asked.request, input, operatorId);
+  // The page says that a phone still closed to agents opens with this. One the owner set already keeps its setting.
+  const access: PhoneAccess = input.scopes.includes("ring") ? "rings" : "messages";
+  const { hours, ringsPerHour, ringsPerDay } = AGENT_LIMITS;
+  await env.CONFIG_DB.batch(
+    input.kitIds.map((kitId) =>
+      env.CONFIG_DB.prepare(
+        `INSERT INTO agent_phone_setting (kit_id, access, from_minute, to_minute, rings_per_hour, rings_per_day, share_answers, updated_at, updated_by)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+         ON CONFLICT (kit_id) DO UPDATE SET access = ?2, share_answers = ?7, updated_at = ?8, updated_by = ?9 WHERE access = 'off'`,
+      ).bind(kitId, access, hours.from, hours.to, ringsPerHour.default, ringsPerDay.default, input.shareAnswers ? 1 : 0, Date.now(), operatorId),
+    ),
+  );
+  return reply({ redirect: returnTo(env, asked.request, { code }) });
+}
+
+type Limits = { ringsPerHour: number; ringsPerDay: number };
 
 function record(value: unknown): Record<string, unknown> | null {
   return typeof value === "object" && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
@@ -176,7 +212,7 @@ function ringLimits(body: Record<string, unknown>): Limits | null {
   return ringsPerHour === null || ringsPerDay === null ? null : { ringsPerHour, ringsPerDay };
 }
 
-function parseAgent(raw: unknown): AgentInput | null {
+function parseAgent(raw: unknown): GrantInput | null {
   const body = record(raw);
   if (!body || typeof body.name !== "string") return null;
   // The name is spoken on every call, so it is held to what can be said aloud.
@@ -192,39 +228,15 @@ function parseAgent(raw: unknown): AgentInput | null {
   return { name, kitIds, scopes: AGENT_SCOPES.filter((scope) => scopes.includes(scope)), shareAnswers: body.shareAnswers === true, days, ...limits };
 }
 
-async function createAgent(env: Env, input: AgentInput, operatorId: string): Promise<{ agentId: string; token: string } | null> {
-  const agentId = `agt_${randomHex(8)}`;
+async function createAgent(env: Env, input: GrantInput, operatorId: string): Promise<{ agentId: string; token: string } | null> {
   const minted = await mintAgentToken();
-  const now = Date.now();
-  // One statement checks the limit and inserts, so two adds at once cannot both take the last place.
-  const [inserted] = await env.CONFIG_DB.batch([
-    env.CONFIG_DB.prepare(
-      `INSERT INTO personal_agent (agent_id, name, token_hash, token_hint, scopes, share_answers, rings_per_hour, rings_per_day, created_at, created_by, expires_at)
-       SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ? WHERE (SELECT COUNT(*) FROM personal_agent WHERE revoked_at IS NULL) < ?`,
-    ).bind(
-      agentId,
-      input.name,
-      minted.hash,
-      minted.hint,
-      input.scopes.join(","),
-      input.shareAnswers ? 1 : 0,
-      input.ringsPerHour,
-      input.ringsPerDay,
-      now,
-      operatorId,
-      now + input.days * DAY_MS,
-      AGENT_LIMITS.maxAgents,
-    ),
-    ...input.kitIds.map((kitId) =>
-      env.CONFIG_DB.prepare("INSERT INTO personal_agent_phone (agent_id, kit_id) SELECT ?1, ?2 WHERE EXISTS (SELECT 1 FROM personal_agent WHERE agent_id = ?1)").bind(agentId, kitId),
-    ),
-  ]);
-  return (inserted?.meta.changes ?? 0) === 1 ? { agentId, token: minted.token } : null;
+  const agentId = await insertAgent(env, input, operatorId, minted, null);
+  return agentId ? { agentId, token: minted.token } : null;
 }
 
 async function listAgents(env: Env, only?: string): Promise<Record<string, unknown>[]> {
   const rows = await env.CONFIG_DB.prepare(
-    "SELECT agent_id, name, token_hint, scopes, share_answers, rings_per_hour, rings_per_day, created_at, expires_at, paused_at, revoked_at FROM personal_agent WHERE ?1 IS NULL OR agent_id = ?1 ORDER BY created_at DESC",
+    "SELECT agent_id, name, token_hint, scopes, share_answers, rings_per_hour, rings_per_day, created_at, expires_at, paused_at, revoked_at, client_name FROM personal_agent WHERE ?1 IS NULL OR agent_id = ?1 ORDER BY created_at DESC",
   )
     .bind(only ?? null)
     .all<AgentRow>();
@@ -234,6 +246,8 @@ async function listAgents(env: Env, only?: string): Promise<Record<string, unkno
     agentId: row.agent_id,
     name: row.name,
     tokenHint: row.token_hint,
+    /** The app it signed in from, by that app's own account; null for a pasted token. */
+    signedInFrom: row.client_name,
     kitIds: phones.results.filter((phone) => phone.agent_id === row.agent_id).map((phone) => phone.kit_id),
     scopes: scopesOf(row.scopes),
     shareAnswers: row.share_answers === 1,

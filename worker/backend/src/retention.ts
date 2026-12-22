@@ -51,6 +51,8 @@ const AUDIT_EVENTS = new Set([
   "personal_agent_paused",
   "personal_agent_resumed",
   "personal_agent_renewed",
+  "personal_agent_connected",
+  "personal_agent_signed_out",
   "personal_agent_phone_saved",
   "personal_agent_rang",
   "personal_agent_not_rung",
