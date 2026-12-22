@@ -11,6 +11,7 @@ import { LivePoller } from "./live-poller";
 import { IntegrationKeyForm } from "./integration-key-form";
 import { OperatorsPage } from "./operators-page";
 import { FirmwarePage } from "./firmware-page";
+import { CONNECT_PATH, ConnectAgent } from "./connect-agent";
 import { checkSession, signOut, type SessionState } from "./session";
 import { LOCAL_OPERATOR, SignIn } from "./sign-in";
 
@@ -54,6 +55,8 @@ function LiveApp() {
     );
   }
   if (session !== "signed_in") return <SignIn onSignedIn={() => setSession("signed_in")} unreachable={session === "unreachable"} />;
+  // An app sent the owner here to approve it. The page stands alone, so nothing else on the dashboard is one click away.
+  if (window.location.pathname === CONNECT_PATH) return <ConnectAgent query={window.location.search} />;
   return <CompanionUI.Provider value={companionUI}><RouterProvider router={router} /></CompanionUI.Provider>;
 }
 

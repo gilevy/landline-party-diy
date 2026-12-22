@@ -8,6 +8,8 @@ const sharedRoot = fileURLToPath(new URL("../shared", import.meta.url));
 
 /** Local `wrangler dev` in ../../worker (`npm run dev` there). Loopback only. */
 const WORKER = "http://127.0.0.1:8787";
+/** What a personal agent calls on the Worker, so signing one in can be tried locally. */
+const AGENT_PATHS = ["/mcp", "/oauth/", "/.well-known/"];
 
 /**
  * Local Worker entry, development only. Serves `live.html` on http://localhost:43130 and proxies `/v0` to the Worker
@@ -25,7 +27,7 @@ export default defineConfig({
         server.middlewares.use((req, _res, next) => {
           const path = req.url?.split("?")[0] ?? "";
           const passthrough =
-            path.startsWith("/v0/") || path.includes(".") || path.startsWith("/@") || path.startsWith("/node_modules");
+            AGENT_PATHS.some((prefix) => path.startsWith(prefix)) || path.startsWith("/v0/") || path.includes(".") || path.startsWith("/@") || path.startsWith("/node_modules");
           if (!passthrough) req.url = "/live.html";
           next();
         });
@@ -45,6 +47,7 @@ export default defineConfig({
       // WebSocket routes must precede the general HTTP proxy.
       "/v0/companions/socket": { target: WORKER, changeOrigin: false, ws: true },
       "/v0/test-call": { target: WORKER, changeOrigin: false, ws: true },
+      ...Object.fromEntries(AGENT_PATHS.map((prefix) => [prefix, { target: WORKER, changeOrigin: false }])),
       "/v0": { target: WORKER, changeOrigin: false, ws: false },
     },
     fs: {

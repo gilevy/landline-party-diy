@@ -64,8 +64,8 @@ export function deployProblems(config, { assetsIndexExists, assetsHeadersExist }
   if (!Array.isArray(config.assets?.run_worker_first) || !config.assets.run_worker_first.includes("/v0/*")) {
     problems.push("assets.run_worker_first must include /v0/* so an API path never falls through to a file");
   }
-  if (Array.isArray(config.assets?.run_worker_first) && !config.assets.run_worker_first.includes("/mcp")) {
-    problems.push("assets.run_worker_first must include /mcp so a personal agent reaches the Worker and not the dashboard page");
+  if (Array.isArray(config.assets?.run_worker_first) && !["/mcp", "/.well-known/*", "/oauth/*"].every((path) => config.assets.run_worker_first.includes(path))) {
+    problems.push("assets.run_worker_first must include /mcp, /.well-known/* and /oauth/* so a personal agent reaches the Worker and not the dashboard page");
   }
   if (!assetsIndexExists) problems.push("the dashboard is not built: run `npm run build:dashboard:test`");
   else if (!assetsHeadersExist) problems.push("the dashboard build has no _headers file: rerun `npm run build:dashboard:test`");

@@ -5,6 +5,7 @@ import { CHOICE_MAX, CHOICES_MAX, QUESTION_MAX, REASON_MAX, askHousehold, cancel
 import { BRIEF_MAX, MINUTES, QUESTIONS_MAX } from "./conversation";
 import { agentForBearer, agentPhones, type AgentScope, type PersonalAgent, type Refused } from "./grants";
 import { MESSAGE_TEXT_MAX, leaveMessage, readInbox, replyToMessage } from "./messages";
+import { signInChallenge } from "./sign-in";
 
 /**
  * The MCP endpoint a personal agent connects to: `/mcp`, Streamable HTTP, following the stateless 2026-07-28 revision.
@@ -31,11 +32,13 @@ export async function mcpRoute(request: Request, env: Env, deps: McpDeps): Promi
   if (origin !== null && origin !== env.OPERATOR_ORIGIN) return deps.json({ error: "forbidden_origin" }, 403);
   const ip = request.headers.get("cf-connecting-ip") ?? "local";
   if (!deps.deviceLookupAllowed(ip)) return tooMany(deps, 10);
-  const agent = await agentForBearer(env, request.headers.get("authorization"));
+  const authorization = request.headers.get("authorization");
+  const agent = await agentForBearer(env, authorization);
   if (!agent) {
-    if (await deps.throttleExceeded(env, `mcp:${await sha256Hex(`mcp\n${ip}`)}`, BAD_TOKEN_LIMIT)) return tooMany(deps, 600);
+    // An app asks once with no token to learn where to sign in. That is not a guess at one.
+    if (authorization !== null && (await deps.throttleExceeded(env, `mcp:${await sha256Hex(`mcp\n${ip}`)}`, BAD_TOKEN_LIMIT))) return tooMany(deps, 600);
     const response = deps.json({ error: "unauthorized" }, 401);
-    response.headers.set("www-authenticate", "Bearer");
+    response.headers.set("www-authenticate", signInChallenge(env, authorization !== null));
     return response;
   }
   if (await deps.throttleExceeded(env, `agent:${agent.agentId}`, CALLS_PER_MINUTE, 60_000)) return tooMany(deps, 60);

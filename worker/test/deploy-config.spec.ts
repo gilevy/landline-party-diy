@@ -100,7 +100,7 @@ describe("test deploy configuration (R6-9)", () => {
     expect(test.assets).toEqual({
       directory: "../dashboard/dashboard/dist-live",
       not_found_handling: "single-page-application",
-      run_worker_first: ["/v0/*", "/mcp", "/.well-known/*"],
+      run_worker_first: ["/v0/*", "/mcp", "/.well-known/*", "/oauth/*"],
     });
     // The local config stays API-only: the dashboard reaches it through the dev server's proxy.
     expect("assets" in main).toBe(false);
