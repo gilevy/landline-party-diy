@@ -50,7 +50,7 @@ export async function openMessage(env: Env, kitId: string, step: AgentMessageSte
   }
 }
 
-function pinQuestion(promptText: string): GatherStep {
+export function pinQuestion(promptText: string): GatherStep {
   return { id: "agent_message_pin", type: "gather", input: "dtmf", maxDigits: 5, timeoutMs: PIN_WAIT_MS, promptText, nextStepId: null };
 }
 
@@ -65,15 +65,20 @@ export async function messageTurn(env: Env, kitId: string, plan: MessagePlan, he
     const sent = heard !== null && (await addToInbox(env, plan.agentId, kitId, heard).catch(() => null)) !== null;
     return { say: sent ? `Your message is waiting for ${plan.agentName}.` : "Sorry, I didn't get that. No message was left." };
   }
-  if (heard === null) return { say: "No message was left." };
+  const next = await pinTurn(env, plan, heard);
+  if (next !== "verified") return "say" in next ? { say: `${next.say}No message was left.` } : next;
+  plan.stage = "message";
+  return { ask: messageQuestion(plan) };
+}
+
+/** Checks a PIN that was dialed: verified, another try, or what to say before giving up ("" when there is nothing). */
+export async function pinTurn(env: Env, plan: { tries: number }, heard: string | null): Promise<"verified" | MessageTurn> {
+  if (heard === null) return { say: "" };
   plan.tries += 1;
   const status = await env.COMPANIONS.getByName("household")
     .checkPin(heard)
     .catch(() => "unavailable");
-  if (status === "verified") {
-    plan.stage = "message";
-    return { ask: messageQuestion(plan) };
-  }
+  if (status === "verified") return "verified";
   if (status === "denied" && plan.tries < PIN_TRIES) return { ask: pinQuestion("That PIN isn't right. Try again.") };
-  return { say: status === "locked" ? "Too many wrong PINs. Try again later. No message was left." : "No message was left." };
+  return { say: status === "locked" ? "Too many wrong PINs. Try again later. " : "" };
 }

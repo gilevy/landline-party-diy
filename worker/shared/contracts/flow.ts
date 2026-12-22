@@ -2,7 +2,7 @@ import type { AiVoiceId } from "./integrations";
 
 export const FLOW_SCHEMA_VERSION = "v0" as const;
 
-export const STEP_TYPES = ["play", "gather", "branch", "dial", "hangup", "agent", "text", "webhook", "calendar", "agent_message"] as const;
+export const STEP_TYPES = ["play", "gather", "branch", "dial", "hangup", "agent", "text", "webhook", "calendar", "agent_message", "connect_agent"] as const;
 export type StepType = (typeof STEP_TYPES)[number];
 
 /** Schema exists. Bootstrap does not execute any step as a successful flow action. */
@@ -23,6 +23,8 @@ export const STEP_EXECUTION = {
   calendar: "runs_before_agent",
   /** Runs today before Talk to AI or the end: records a message for a personal agent. Needs speech on the Worker. */
   agent_message: "runs_before_agent",
+  /** Runs today in place of Talk to AI: the phone's AI voice, with a personal agent behind it. Needs speech on the Worker. */
+  connect_agent: "runs_before_agent",
 } as const;
 
 /** Typed speech limits (R7). Text is trimmed, 1..500 characters, and carries no control characters. */
@@ -190,7 +192,7 @@ export interface WebhookStep {
   nextStepId: string | null;
 }
 
-export type FlowStep = PlayStep | GatherStep | BranchStep | DialStep | HangupStep | AgentStep | TextStep | WebhookStep | CalendarStep | AgentMessageStep;
+export type FlowStep = PlayStep | GatherStep | BranchStep | DialStep | HangupStep | AgentStep | TextStep | WebhookStep | CalendarStep | AgentMessageStep | ConnectAgentStep;
 /** How many days a Read my calendar step covers, starting today in the household time zone. */
 export const CALENDAR_DAY_LIMITS = { min: 1, max: 7 } as const;
 /** A Google Calendar id: "primary", or an address such as `abc123@group.calendar.google.com`. */
@@ -233,6 +235,20 @@ export interface AgentMessageStep {
   id: string;
   label?: string;
   type: "agent_message";
+  agentId: string;
+  requirePin: boolean;
+  nextStepId: string | null;
+}
+
+/**
+ * Connect to my agent: the Worker starts that personal agent, and the phone's AI voice talks with the caller until it
+ * joins, then passes questions and answers between them. The PIN works as it does for a message. The flow goes on to
+ * `nextStepId` only when the agent cannot be reached; a call that it joined ends when the caller is done.
+ */
+export interface ConnectAgentStep {
+  id: string;
+  label?: string;
+  type: "connect_agent";
   agentId: string;
   requirePin: boolean;
   nextStepId: string | null;

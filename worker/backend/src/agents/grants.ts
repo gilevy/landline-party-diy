@@ -10,7 +10,7 @@ import { householdTimeZone, localParts } from "../local-time";
  * lives in this directory.
  */
 
-export const AGENT_SCOPES = ["messages", "ring"] as const;
+export const AGENT_SCOPES = ["messages", "ring", "live"] as const;
 export type AgentScope = (typeof AGENT_SCOPES)[number];
 
 export const PHONE_ACCESS = ["off", "messages", "rings"] as const;
@@ -202,7 +202,7 @@ const DIGITS_MAX = 3;
  * words, are taken out ("48/213", "forty-eight, then two thirteen"). A PIN has five. It costs years and phone numbers
  * too, which is the safer mistake. Best effort: digits said far apart, or in another language, get by.
  */
-export function withoutDigitRuns(text: string): string {
+export function withoutDigitRuns(text: string, digitsMax = DIGITS_MAX): string {
   const runs: { from: number; to: number; digits: number }[] = [];
   for (const match of text.matchAll(NUMBER)) {
     const from = match.index;
@@ -215,7 +215,7 @@ export function withoutDigitRuns(text: string): string {
     } else runs.push({ from, to, digits });
   }
   let out = text;
-  for (const run of runs.reverse()) if (run.digits > DIGITS_MAX) out = `${out.slice(0, run.from)}[digits removed]${out.slice(run.to)}`;
+  for (const run of runs.reverse()) if (run.digits > digitsMax) out = `${out.slice(0, run.from)}[digits removed]${out.slice(run.to)}`;
   return out;
 }
 
@@ -227,6 +227,8 @@ export async function sweepAgentRecords(env: Env, now = Date.now()): Promise<voi
       env.CONFIG_DB.prepare("DELETE FROM agent_message WHERE created_at <= ? OR read_at <= ?").bind(now - AGENT_RECORD_MS, now - READ_MESSAGE_MS),
       env.CONFIG_DB.prepare("DELETE FROM agent_request WHERE created_at <= ?").bind(now - REQUEST_REPEAT_MS),
     ]);
+    // On its own and last: a database without migration 0025 still has the rest swept.
+    await env.CONFIG_DB.prepare("DELETE FROM agent_live_call WHERE started_at <= ?").bind(now - AGENT_RECORD_MS).run();
   } catch {
     // Not migrated yet, or the database is away: the next hour tries again.
   }

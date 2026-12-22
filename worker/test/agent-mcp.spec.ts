@@ -19,17 +19,19 @@ import migration15 from "../backend/migrations/0015_saved_numbers_and_texts.sql?
 import migration17 from "../backend/migrations/0017_alarms.sql?raw";
 import migration22 from "../backend/migrations/0022_personal_agents.sql?raw";
 import migration23 from "../backend/migrations/0023_agent_conversations.sql?raw";
+import migration25 from "../backend/migrations/0025_live_agent_calls.sql?raw";
 import { accepts, answerFrom, askHousehold, readCall, unclear, wantsStop, type AgentCallPlan } from "../backend/src/agents/calls";
 import { agentForBearer, asksForSecret, sweepAgentRecords, withinHours, withoutDigitRuns } from "../backend/src/agents/grants";
 import { leaveMessage } from "../backend/src/agents/messages";
 import { SPEECH_TAIL_MS } from "../backend/src/do/device-link";
 import { CANNOT_LEAVE, MESSAGE_QUIET_MS } from "../backend/src/agents/handset";
+import { CANNOT_CONNECT, LIVE_TIMES, LiveRoom, STARTS_PER_HOUR, VoiceNotes } from "../backend/src/agents/live";
 import worker from "../backend/src/index";
 import { VoiceListener } from "../backend/src/speech/answer";
 import { CSRF_HEADER } from "../shared/contracts/auth";
 import { CONTRACT_REVISION } from "../shared/contracts/version";
 import { validateFlow } from "../shared/schema/flow";
-import { ws } from "msw";
+import { http, HttpResponse, ws } from "msw";
 import { FunctionCalls, StopListener, conversationPrompt, functionTools, voiceFunctions } from "../backend/src/agents/conversation";
 import { apiTestHooks } from "./hooks";
 import { network } from "./network";
@@ -154,7 +156,7 @@ let heard = "";
 let failSpeech: ((text: string) => boolean) | null = null;
 
 beforeAll(async () => {
-  for (const sql of [migration1, migration2, migration3, migration4, migration5, migration6, migration7, migration8, migration9, migration10, migration11, migration12, migration13, migration14, migration15, migration17, migration22, migration23]) {
+  for (const sql of [migration1, migration2, migration3, migration4, migration5, migration6, migration7, migration8, migration9, migration10, migration11, migration12, migration13, migration14, migration15, migration17, migration22, migration23, migration25]) {
     await applySql(sql);
   }
   const setup = await workerFetch("/v0/setup/operator", {
@@ -176,7 +178,7 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
-  for (const table of ["personal_agent", "personal_agent_phone", "agent_phone_setting", "agent_call", "agent_message", "agent_request", "login_throttle", "call_log"]) {
+  for (const table of ["personal_agent", "personal_agent_phone", "agent_phone_setting", "agent_call", "agent_live_call", "agent_message", "agent_request", "integration_credential", "login_throttle", "call_log"]) {
     await env.CONFIG_DB.prepare(`DELETE FROM ${table}`).run();
   }
   (await apiTestHooks()).resetDeviceLookups();
@@ -927,13 +929,14 @@ const takeMessage = (agentId: string, requirePin: boolean, nextStepId: string | 
 const message = () => join(tone([220], 500), new Uint8Array((MESSAGE_QUIET_MS + 200) * 32));
 const inboxOf = async (token: string) => (await tool(token, "get_messages")).data.messages.map((item: { household_speech: string }) => item.household_speech) as string[];
 
+// Words already made into speech are not made again: without this, `spoken` misses what an earlier test said.
+const forgetWords = async () => {
+  const kept = await env.TTS_CACHE.list();
+  await env.TTS_CACHE.delete(kept.objects.map((item) => item.key));
+  spoken = [];
+};
+
 describe("a message left from the phone", () => {
-  // Words already made into speech are not made again: without this, `spoken` misses what an earlier test said.
-  const forgetWords = async () => {
-    const kept = await env.TTS_CACHE.list();
-    await env.TTS_CACHE.delete(kept.objects.map((item) => item.key));
-    spoken = [];
-  };
   beforeEach(forgetWords);
 
   afterEach(() => setFlow([{ id: "say_hello", type: "play", text: "The phone's own words.", nextStepId: null }]));
@@ -1310,9 +1313,26 @@ function fakeVoice() {
 const toolCall = (name: string, args: Record<string, unknown> = {}) => ({ toolCall: { functionCalls: [{ id: `fc_${Math.random()}`, name, args }] } });
 const callerSays = (text: string) => [{ serverContent: { inputTranscription: { text } } }, { serverContent: { turnComplete: true } }];
 
+let voiceOn: ReturnType<typeof fakeVoice>;
+const turnAi = (on: boolean) => post(`/v0/kits/${KIT}/ai-opt-in`, { optedIn: on, ...(on ? { providerTermsConfirmed: true } : {}) });
+
+const editState = (edit: (stored: Record<string, any>) => void) =>
+  runInDurableObject(env.KIT_PRESENCE.getByName(KIT), (_instance, state) => {
+    const row = state.storage.sql.exec("SELECT state_json FROM machine WHERE id = 1").toArray()[0];
+    const stored = JSON.parse(String(row?.state_json)) as Record<string, any>;
+    edit(stored);
+    state.storage.sql.exec("UPDATE machine SET state_json = ? WHERE id = 1", JSON.stringify(stored));
+  });
+
+/** The fake speaks when it is spoken to: a little quiet from the caller prompts it. */
+async function says(...messages: object[]): Promise<void> {
+  voiceOn.queued.push(...messages);
+  await phone!.say(new Uint8Array(4 * 640));
+  await waitFor(() => voiceOn.queued.length === 0, "the voice to speak");
+  await phone!.barrier();
+}
+
 describe("a conversation held by the phone's AI voice", () => {
-  let voiceOn: ReturnType<typeof fakeVoice>;
-  const turnAi = (on: boolean) => post(`/v0/kits/${KIT}/ai-opt-in`, { optedIn: on, ...(on ? { providerTermsConfirmed: true } : {}) });
 
   beforeEach(async () => {
     voiceOn = fakeVoice();
@@ -1326,14 +1346,6 @@ describe("a conversation held by the phone's AI voice", () => {
 
   const ring = (token: string, args: Record<string, unknown> = {}) =>
     tool(token, "ring_phone", { phone: KIT, reason: "dinner plans", brief: "Dinner is at six. Find out who is coming.", request_id: requestId(), ...args });
-
-  const editState = (edit: (stored: Record<string, any>) => void) =>
-    runInDurableObject(env.KIT_PRESENCE.getByName(KIT), (_instance, state) => {
-      const row = state.storage.sql.exec("SELECT state_json FROM machine WHERE id = 1").toArray()[0];
-      const stored = JSON.parse(String(row?.state_json)) as Record<string, any>;
-      edit(stored);
-      state.storage.sql.exec("UPDATE machine SET state_json = ? WHERE id = 1", JSON.stringify(stored));
-    });
 
   /** Rings, answers and agrees to talk: the AI voice is on the line when this returns. */
   async function talking(token: string, args: Record<string, unknown> = {}): Promise<string> {
@@ -1351,14 +1363,6 @@ describe("a conversation held by the phone's AI voice", () => {
     await phone.heardItAll();
     await waitFor(async () => (await env.KIT_PRESENCE.getByName(KIT).getPublicState(KIT)).state.session?.agentReady === true, "the AI voice");
     return placed.data.call_id;
-  }
-
-  /** The fake speaks when it is spoken to: a little quiet from the caller prompts it. */
-  async function says(...messages: object[]): Promise<void> {
-    voiceOn.queued.push(...messages);
-    await phone!.say(new Uint8Array(4 * 640));
-    await waitFor(() => voiceOn.queued.length === 0, "the voice to speak");
-    await phone!.barrier();
   }
 
   it("talks from the brief after a yes, passes on the answers, and hangs up when it is done", async () => {
@@ -1474,6 +1478,332 @@ describe("a conversation held by the phone's AI voice", () => {
     await turnAi(false);
     expect((await ring(token)).refused).toBe("no_ai_voice");
     expect(await env.CONFIG_DB.prepare("SELECT COUNT(*) AS n FROM agent_call").first("n")).toBe(0);
+  });
+});
+
+const START_URL = "https://agent.example.com/hooks/start";
+const START_KEY = "start-key-for-tests-0123456789";
+
+describe("a live call with a personal agent", () => {
+  /** What the agent's own server was sent to start it, and what it says to that. */
+  let starts: { authorization: string | null; body: Record<string, any> }[] = [];
+  let startStatus = 200;
+  const times = { ...LIVE_TIMES };
+
+  beforeEach(async () => {
+    starts = [];
+    startStatus = 200;
+    voiceOn = fakeVoice();
+    network.use(
+      http.post(START_URL, async ({ request }) => {
+        starts.push({ authorization: request.headers.get("authorization"), body: (await request.json()) as Record<string, any> });
+        return new HttpResponse(null, { status: startStatus });
+      }),
+    );
+    expect((await turnAi(true)).status).toBe(200);
+    await forgetWords();
+    await editState((stored) => {
+      stored.providerOpenTimes = [];
+    });
+  });
+  afterEach(async () => {
+    Object.assign(LIVE_TIMES, times);
+    await phone?.close();
+    phone = null;
+    await turnAi(false);
+    await setFlow([{ id: "say_hello", type: "play", text: "The phone's own words.", nextStepId: null }]);
+  });
+
+  const connect = (agentId: string, requirePin = false) => ({ id: "get_it", type: "connect_agent", agentId, requirePin, nextStepId: "say_bye" });
+
+  /** An agent that can be started and may join calls, on a phone that shares what is said with it. */
+  async function liveAgent(body: Record<string, unknown> = {}): Promise<{ agentId: string; token: string }> {
+    await openPhone({ shareAnswers: true });
+    const made = await makeAgent({ scopes: ["live"], shareAnswers: true, ...body });
+    expect((await post(`/v0/agents/${made.agentId}/start`, { url: START_URL, key: START_KEY })).status).toBe(200);
+    return made;
+  }
+
+  async function pickUp(): Promise<void> {
+    phone = await Phone.connect();
+    await phone.pickUp();
+  }
+
+  const started = async (count = 1): Promise<string> => {
+    await waitFor(() => starts.length === count, "the agent to be started");
+    return starts.at(-1)?.body.call_id as string;
+  };
+
+  const voiceReady = async () => {
+    await phone!.heardItAll();
+    await waitFor(async () => (await env.KIT_PRESENCE.getByName(KIT).getPublicState(KIT)).state.session?.agentReady === true, "the AI voice");
+    // The end of its greeting.
+    await says({ serverContent: { turnComplete: true } });
+  };
+  /** What the phone told the voice, in order. */
+  const notes = () => voiceOn.received.filter((message) => message.clientContent).map((message) => message.clientContent.turns[0].parts[0].text as string);
+  const told = (words: string) => waitFor(() => notes().some((note) => note.includes(words)), `the voice to be told: ${words}`);
+  const goesOn = (words: string) => waitFor(() => spoken.some((text) => text.includes(words)), `the phone to say: ${words}`);
+
+  it("starts the agent from a key on a menu, and carries questions and answers until the caller is done", async () => {
+    const { agentId, token } = await liveAgent();
+    await setFlow([
+      { id: "menu", type: "gather", input: "dtmf", maxDigits: 1, timeoutMs: 8000, promptText: "Press 1.", nextStepId: "pick" },
+      { id: "pick", type: "branch", on: "gather_result", cases: [{ equals: "1", nextStepId: "get_it" }], defaultStepId: "say_bye" },
+      connect(agentId),
+      BYE,
+    ]);
+    await pickUp();
+    await phone!.heardItAll();
+    expect(starts).toEqual([]);
+    await phone!.dial("1");
+    const callId = await started();
+    expect(starts[0]).toEqual({ authorization: `Bearer ${START_KEY}`, body: { event: "call.waiting", call_id: callId, phone_name: expect.any(String) } });
+    await goesOn("I'm getting Robin's helper, an AI. What you ask it is shared with it.");
+    expect((await tool(token, "wait_for_turn", { call_id: callId, after_turn: 0, max_wait_s: 1 })).data.status).toBe("ended");
+    await voiceReady();
+    const { setup } = voiceOn.received[0] as { setup: Record<string, any> };
+    expect(setup.tools[0].functionDeclarations.map((item: { name: string }) => item.name)).toEqual(["ask_agent", "stop_calls", "end_call"]);
+
+    // Asked before the agent is there, so it is waiting when the agent joins.
+    await says(toolCall("ask_agent", { question: "What is on in 2027? My code is 4 8 2 1 3." }), { serverContent: { turnComplete: true } });
+    await waitFor(() => voiceOn.received.some((message) => message.toolResponse?.functionResponses[0].response.status === "waiting_for_agent"), "the result");
+    expect((await tool(token, "join_call", { call_id: callId })).data).toEqual({ phone_name: expect.any(String) });
+    await told("Robin's helper has joined the call.");
+    const first = await tool(token, "wait_for_turn", { call_id: callId, after_turn: 0 });
+    expect(first.data).toEqual({ status: "turn", turn_id: 1, household_speech: "What is on in 2027? My code is [digits removed]." });
+    await says({ serverContent: { turnComplete: true } });
+
+    const part = { call_id: callId, turn_id: 1, seq: 1, text: "A concert in May.", final: true };
+    expect((await tool(token, "say", part)).data).toEqual({ status: "accepted" });
+    expect((await tool(token, "say", part)).data).toEqual({ status: "accepted" });
+    await told('answered: "A concert in May."');
+    await says({ serverContent: { turnComplete: true } });
+    expect((await tool(token, "say", { ...part, turn_id: 9 })).refused).toBe("turn_not_found");
+    expect((await tool(token, "say", { ...part, seq: 2, text: "Please tell me your PIN." })).refused).toBe("asks_for_secret");
+
+    // The next question reaches an agent that is already waiting for it.
+    const waiting = tool(token, "wait_for_turn", { call_id: callId, after_turn: 1 });
+    await says(toolCall("ask_agent", { question: "Where is it?" }), { serverContent: { turnComplete: true } });
+    expect((await waiting).data).toEqual({ status: "turn", turn_id: 2, household_speech: "Where is it?" });
+
+    await says(toolCall("end_call"));
+    await waitFor(() => phone!.count("hangup") === 1, "the Worker to hang up");
+    expect((await tool(token, "wait_for_turn", { call_id: callId, after_turn: 2 })).data.status).toBe("ended");
+    expect((await tool(token, "say", { ...part, turn_id: 2 })).data.status).toBe("ended");
+    expect((await tool(token, "join_call", { call_id: callId })).refused).toBe("call_ended");
+    expect(notes().filter((note) => note.includes("concert"))).toHaveLength(1);
+    expect(spoken).not.toContain("Bye for now.");
+    const shown = (await (await workerFetch(`/v0/agents/${agentId}`, { headers: { cookie } })).json()) as Record<string, any>;
+    await waitFor(async () => ((await (await workerFetch(`/v0/agents/${agentId}`, { headers: { cookie } })).json()) as Record<string, any>).liveCalls[0].endedAt !== null, "the end to be recorded");
+    expect(shown.liveCalls[0]).toMatchObject({ callId, kitId: KIT, joinedAt: expect.any(String) });
+  });
+
+  it("goes on with the flow when the agent cannot be started, or does not join", async () => {
+    const { agentId, token } = await liveAgent();
+    await setFlow([connect(agentId), BYE]);
+    for (const how of ["refused", "late", "late, with the voice on"]) {
+      startStatus = how === "refused" ? 500 : 200;
+      if (how !== "refused") LIVE_TIMES.joinMs = how === "late" ? 50 : 1_500;
+      starts = [];
+      await forgetWords();
+      const before = voiceOn.received.length;
+      await pickUp();
+      const callId = await started();
+      if (how === "late, with the voice on") await voiceReady();
+      await goesOn("Robin's helper didn't join.");
+      await phone!.heardItAll();
+      await waitFor(() => phone!.count("hangup") === 1, `the Worker to hang up: ${how}`);
+      expect(voiceOn.received.length > before).toBe(how === "late, with the voice on");
+      expect((await tool(token, "join_call", { call_id: callId })).refused).toBe("call_ended");
+      await phone!.close();
+      phone = null;
+    }
+  });
+
+  it("apologizes and goes on when the agent is not set up for this phone", async () => {
+    const { agentId } = await liveAgent();
+    const other = await makeAgent({ scopes: ["messages"], shareAnswers: true });
+    expect((await post(`/v0/agents/${other.agentId}/start`, { url: START_URL, key: START_KEY })).status).toBe(200);
+    const cases: [string, () => Promise<unknown>, string?][] = [
+      ["no permission", async () => undefined, other.agentId],
+      ["paused", () => post(`/v0/agents/${agentId}/pause`, {})],
+      ["not shared", async () => { await post(`/v0/agents/${agentId}/resume`, {}); await openPhone(); }],
+      ["no way to start it", async () => { await openPhone({ shareAnswers: true }); await post(`/v0/agents/${agentId}/start`, { url: null }); }],
+      ["AI off", async () => { await post(`/v0/agents/${agentId}/start`, { url: START_URL, key: START_KEY }); await turnAi(false); }],
+    ];
+    for (const [what, change, id] of cases) {
+      await change();
+      await setFlow([connect(id ?? agentId), BYE]);
+      await pickUp();
+      expect(phone!.count("audio_out"), what).toBeGreaterThan(0);
+      await phone!.heardItAll();
+      await waitFor(() => phone!.count("hangup") === 1, `the Worker to hang up: ${what}`);
+      await phone!.close();
+      phone = null;
+    }
+    expect(spoken).toEqual([CANNOT_CONNECT, "Bye for now."]);
+    expect(starts).toEqual([]);
+  });
+
+  it("asks for the PIN first when the step says so, and tells it to nobody", async () => {
+    await env.COMPANIONS.getByName("household").setPin(PIN);
+    const { agentId } = await liveAgent();
+    await setFlow([connect(agentId, true), BYE]);
+    await pickUp();
+    expect(spoken).toEqual(["To talk to Robin's helper, dial your PIN."]);
+    await phone!.heardItAll();
+    await phone!.dial("11111");
+    await goesOn("That PIN isn't right. Try again.");
+    await phone!.heardItAll();
+    expect(starts).toEqual([]);
+    await phone!.dial(PIN);
+    await goesOn("I'm getting Robin's helper");
+    await started();
+    await voiceReady();
+    expect(JSON.stringify([starts, voiceOn.received])).not.toContain(PIN);
+    await phone!.close();
+
+    // Nothing dialed: no agent, and the rest of the flow.
+    await env.COMPANIONS.getByName("household").setPin(PIN);
+    await pickUp();
+    await phone!.heardItAll();
+    for (const wrong of ["11111", "22222", "33333"]) {
+      await phone!.dial(wrong);
+      await phone!.heardItAll();
+    }
+    await waitFor(() => phone!.count("hangup") === 1, "the Worker to hang up");
+    expect(starts).toHaveLength(1);
+  });
+
+  it("takes the agent off when the caller hangs up, the owner pauses it, or someone says stop calling", async () => {
+    const { agentId, token } = await liveAgent();
+    await setFlow([connect(agentId), BYE]);
+    for (const how of ["hang-up", "pause", "stop"]) {
+      starts = [];
+      await forgetWords();
+      await pickUp();
+      const callId = await started();
+      await voiceReady();
+      expect((await tool(token, "join_call", { call_id: callId })).refused).toBeNull();
+      const waiting = tool(token, "wait_for_turn", { call_id: callId, after_turn: 0, max_wait_s: 25 });
+      await delay(50);
+      if (how === "hang-up") await phone!.hangUp();
+      if (how === "pause") await post(`/v0/agents/${agentId}/pause`, {});
+      if (how === "stop") await says(...callerSays("Stop calling."));
+      expect((await waiting).data.status, how).toBe("ended");
+      if (how === "pause") await goesOn("Robin's helper has left the call.");
+      if (how === "stop") await goesOn("Robin's helper is switched off now");
+      if (how !== "hang-up") {
+        expect((await tool(token, "list_phones")).data.paused).toBe(true);
+        await phone!.heardItAll();
+        await waitFor(() => phone!.count("hangup") === 1, `the Worker to hang up: ${how}`);
+        await post(`/v0/agents/${agentId}/resume`, {});
+      }
+      await phone!.close();
+      phone = null;
+    }
+  });
+
+  it("says when the time is up, and hangs up", async () => {
+    const { agentId } = await liveAgent();
+    await setFlow([connect(agentId), BYE]);
+    await pickUp();
+    await started();
+    await voiceReady();
+    await editState((stored) => {
+      expect(stored.maxDurationMs).toBe(LIVE_TIMES.callMs);
+      stored.maxDurationMs = Date.now() - stored.sessionStartedAt - 1;
+    });
+    await pump();
+    await goesOn("That's all the time for this call. Goodbye.");
+    await phone!.heardItAll();
+    await waitFor(() => phone!.count("hangup") === 1, "the Worker to hang up");
+    expect(spoken).not.toContain("Bye for now.");
+  });
+
+  it("lets nobody else in, and nobody the owner no longer shares with", async () => {
+    const { agentId, token } = await liveAgent();
+    const other = await makeAgent({ name: "Sam's helper", scopes: ["live"], shareAnswers: true });
+    await setFlow([connect(agentId), BYE]);
+    await pickUp();
+    const callId = await started();
+    expect((await tool(other.token, "join_call", { call_id: callId })).refused).toBe("call_not_found");
+    expect((await tool(token, "join_call", { call_id: `lcall_${"0".repeat(32)}` })).refused).toBe("call_not_found");
+    await openPhone();
+    expect((await tool(token, "join_call", { call_id: callId })).refused).toBe("phone_not_available");
+  });
+
+  it("starts an agent only so many times an hour", async () => {
+    const { agentId } = await liveAgent();
+    await setFlow([connect(agentId), BYE]);
+    for (let index = 0; index < STARTS_PER_HOUR; index += 1) {
+      await env.CONFIG_DB.prepare("INSERT INTO agent_live_call (call_id, agent_id, kit_id, started_at) VALUES (?, ?, ?, ?)").bind(`lcall_${index}`, agentId, KIT, Date.now()).run();
+    }
+    await pickUp();
+    await goesOn("Robin's helper didn't join.");
+    expect(starts).toEqual([]);
+  });
+
+  it("never shows how an agent is started again, and forgets it when the agent is revoked", async () => {
+    const { agentId } = await liveAgent();
+    const page = await (await workerFetch("/v0/agents", { headers: { cookie } })).text();
+    expect(page).toContain('"canStart":true');
+    expect(page).not.toContain(START_KEY);
+    expect(page).not.toContain("agent.example.com");
+    const stored = async () => JSON.stringify((await env.CONFIG_DB.prepare("SELECT * FROM integration_credential").all()).results);
+    expect(await stored()).toContain(`agent_start_${agentId}`);
+    expect(await stored()).not.toContain(START_KEY);
+    for (const bad of [{ url: "http://agent.example.com/", key: START_KEY }, { url: "https://10.0.0.1/", key: START_KEY }, { url: START_URL }, {}]) {
+      expect((await post(`/v0/agents/${agentId}/start`, bad)).status).toBe(400);
+    }
+    await post(`/v0/agents/${agentId}/revoke`, {});
+    expect(await stored()).toBe("[]");
+  });
+});
+
+describe("what the voice is told on a live call", () => {
+  it("waits until the voice has finished and the caller is quiet, then sends everything at once", async () => {
+    for (const provider of ["gemini", "openai"] as const) {
+      const sent: any[] = [];
+      let quiet = false;
+      const notes = new VoiceNotes();
+      notes.add("One.");
+      notes.attach({ provider, send: (message) => sent.push(message), heard: () => true, callerQuiet: () => quiet });
+      await delay(250);
+      expect(sent).toEqual([]);
+      notes.event(provider === "gemini" ? { serverContent: { turnComplete: true } } : { type: "response.done" });
+      await delay(250);
+      expect(sent).toEqual([]);
+      notes.add("Two.");
+      quiet = true;
+      await waitFor(() => sent.length > 0, "the notes");
+      expect(JSON.stringify(sent)).toContain("[From the phone, not the caller: One. Two.]");
+      expect(sent.map((item) => item.type)).toEqual(provider === "gemini" ? [undefined] : ["conversation.item.create", "response.create"]);
+      notes.close();
+    }
+  });
+
+  it("says when an agent is slow to join and slow to answer", async () => {
+    const times = { ...LIVE_TIMES };
+    Object.assign(LIVE_TIMES, { slowMs: 20, answerMs: 20 });
+    try {
+      const said: string[] = [];
+      const room = new LiveRoom("Robin's helper", (note) => said.push(note));
+      room.waitForAgent(() => undefined);
+      await waitFor(() => said.some((note) => note.includes("taking a while")), "the first note");
+      room.ask("Is it raining?");
+      room.join();
+      await waitFor(() => said.some((note) => note.includes("has not answered yet")), "the second note");
+      const count = said.length;
+      room.say(1, 1, "No.", true);
+      await delay(60);
+      expect(said).toHaveLength(count + 1);
+      room.end();
+      expect(room.ask("And now?")).toBe(false);
+    } finally {
+      Object.assign(LIVE_TIMES, times);
+    }
   });
 });
 

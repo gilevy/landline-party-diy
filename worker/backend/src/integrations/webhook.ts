@@ -13,6 +13,15 @@ export type WebhookCheck =
 export interface WebhookTarget {
   url: string;
   signingSecret?: string;
+  /** Sent as `Authorization: Bearer`, for a receiver with its own key. */
+  bearer?: string;
+}
+
+/** Asks a personal agent to join a call that is waiting for it (agents/start.ts). */
+export interface WebhookCallWaiting {
+  event: "call.waiting";
+  call_id: string;
+  phone_name: string | null;
 }
 
 function hex(bytes: ArrayBuffer): string {
@@ -33,10 +42,11 @@ export async function webhookSignature(secret: string, body: string, unixSeconds
  * One POST of a JSON event to the saved address. Redirects are not followed (a redirect could carry the request
  * somewhere the user never entered) and the response body is not read.
  */
-export async function sendWebhook(target: WebhookTarget, event: WebhookCallEnded | WebhookTest | WebhookStepEvent, fetcher: typeof fetch = fetch): Promise<WebhookCheck> {
+export async function sendWebhook(target: WebhookTarget, event: WebhookCallEnded | WebhookTest | WebhookStepEvent | WebhookCallWaiting, fetcher: typeof fetch = fetch): Promise<WebhookCheck> {
   const body = JSON.stringify(event);
   const headers: Record<string, string> = { "content-type": "application/json", "user-agent": "YadaYadaDIY-Webhook/1" };
   if (target.signingSecret) headers["x-yada-signature"] = await webhookSignature(target.signingSecret, body, Math.floor(Date.now() / 1000));
+  if (target.bearer) headers.authorization = `Bearer ${target.bearer}`;
   let response: Response;
   try {
     response = await fetcher(target.url, { method: "POST", headers, body, redirect: "manual", signal: AbortSignal.timeout(SEND_TIMEOUT_MS) });
