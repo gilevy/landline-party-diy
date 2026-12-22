@@ -1661,6 +1661,8 @@ button.yy-primary:hover, .yy-primary:hover { background-color: var(--coral-d); }
 .cm-pair { display: flex; flex-wrap: wrap; gap: 12px; }
 .cm-pair > div { flex: 1 1 140px; display: flex; flex-direction: column; gap: 6px; }
 .cm-thanks { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }
+.cm-key { display: flex; flex-direction: column; gap: 6px; min-width: 0; margin: 6px 0 0; padding: 10px 12px; border: 1px solid var(--cm-edge); border-radius: 10px; }
+.cm-key legend { font-weight: 700; padding: 0 4px; }
 .cm-panel-foot { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
 .cm-move { display: inline-flex; gap: 8px; margin-right: auto; }
 .cm-then-label { list-style: none; margin-top: 4px !important; padding: 4px 0; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; text-transform: uppercase; color: var(--hint); }
@@ -1783,7 +1785,7 @@ button.yy-primary:hover, .yy-primary:hover { background-color: var(--coral-d); }
 .cm-icon { background: var(--cm-say-bg); color: var(--cm-say-fg); }
 .cm-icon-trigger { background: var(--cm-trigger-bg); color: var(--cm-trigger-fg); }
 .cm-icon-calendar { background: var(--cm-calendar-bg); color: var(--cm-calendar-fg); }
-.cm-icon-question { background: var(--cm-question-bg); color: var(--cm-question-fg); }
+.cm-icon-question, .cm-icon-menu { background: var(--cm-question-bg); color: var(--cm-question-fg); }
 .cm-icon-before, .cm-icon-after { background: var(--cm-text-bg); color: var(--cm-text-fg); }
 .cm-icon-webhook { background: var(--cm-webhook-bg); color: var(--cm-webhook-fg); }
 .cm-icon-then { background: var(--cm-then-bg); color: var(--cm-then-fg); }

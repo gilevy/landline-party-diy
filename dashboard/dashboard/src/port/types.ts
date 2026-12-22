@@ -9,7 +9,7 @@ import type {
   UnresolvedProposal,
 } from "../../../shared/contracts/index";
 import type { AgentLanguage } from "../../../shared/contracts/flow";
-import type { CalendarSettings, FlowQuestion } from "./flow-texts";
+import type { CalendarSettings, FlowMenu, FlowQuestion } from "./flow-texts";
 import type { IntegrationStatus } from "../../../shared/contracts/integrations";
 import type {
   ApplyDraftsRequestProposal,
@@ -748,6 +748,8 @@ export interface FlowTextsInput {
   thanks?: string[];
   /** The Read my calendar step after the words; null removes it. Left out: kept as it is. */
   calendar?: CalendarSettings | null;
+  /** The keypad menu before Talk to AI or the end; null removes it. Left out: kept as it is. */
+  menu?: FlowMenu | null;
   /** New instructions for the flow's Talk to AI step, saved in the same revision. Left out: kept as they are. */
   agentPrompt?: string;
 }
@@ -804,6 +806,26 @@ export type AlarmListResult = { ok: true; alarms: AlarmRow[]; timeZone: string }
 export type AlarmChange = { ok: true; message: string; alarm?: AlarmRow } | { ok: false; message: string };
 export type TimeZoneChange = { ok: true; message: string; timeZone: string } | { ok: false; message: string };
 export type IntegrationChangeResult = { ok: true; integration: IntegrationStatus; message: string } | { ok: false; message: string };
+
+/** A personal agent the owner has let in over MCP, as far as a flow needs to know it. */
+export interface PersonalAgentRow {
+  agentId: string;
+  name: string;
+  state: "active" | "paused" | "expired" | "revoked";
+  /** The phones it may reach, and whether it may leave and read messages. */
+  kitIds: string[];
+  messages: boolean;
+}
+export type PersonalAgentsResult =
+  | {
+      ok: true;
+      agents: PersonalAgentRow[];
+      /** Phones the owner has opened to agents. */
+      openKitIds: string[];
+      /** The household PIN is set. Null when that could not be read. */
+      pinSet: boolean | null;
+    }
+  | { ok: false; message: string };
 
 export interface CompanionDevice {
   id: string;
@@ -940,6 +962,8 @@ export interface DashboardPort {
   updateKitFirmware?(kitId: string): Promise<FirmwareUpdateResult>;
   /** Alarms and the household time zone. Present only on the live entry. */
   listAlarms?(): Promise<AlarmListResult>;
+  /** Personal agents, for a menu key that takes a message for one. Present only on the live entry. */
+  listPersonalAgents?(): Promise<PersonalAgentsResult>;
   /** Adds an alarm, or changes one when `alarmId` is given. */
   saveAlarm?(input: AlarmInput, alarmId?: string): Promise<AlarmChange>;
   removeAlarm?(alarmId: string): Promise<AlarmChange>;

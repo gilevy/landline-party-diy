@@ -74,7 +74,7 @@ import {
 } from "../transcript";
 import { POST_CALL_QUEUE_MAX, improveCallTranscript } from "../post-call-transcript";
 import { recordOperational } from "../retention";
-import { walkFrom, type FlowAnswer, type SayStep, type SpokenStep } from "../flow-runner";
+import { walkFrom, type FlowAnswer, type SayStep, type SpokenStep, type Walk } from "../flow-runner";
 import { agendaForAi, agendaSpeech, readStepAgenda, stepTimeZone, type Agenda } from "../integrations/google-calendar";
 import { synthesizeSpeech, ttsConfigured } from "../speech/tts";
 import { DtmfListener, VoiceListener, transcribeAnswer } from "../speech/answer";
@@ -105,6 +105,7 @@ import {
   type Heard,
 } from "../agents/calls";
 import { pauseAgent } from "../agents/grants";
+import { CANNOT_LEAVE, MESSAGE_QUIET_MS, MESSAGE_START_MS, messageTurn, openMessage, type MessagePlan } from "../agents/handset";
 import { messagePlayed, waitingMessages } from "../agents/messages";
 import { sendStepTexts } from "../step-texts";
 import { sendStepWebhooks } from "../step-webhooks";
@@ -322,6 +323,8 @@ export interface SpeechPlan {
   timeZone: string;
   /** Set when this is a personal agent's call: what it asks, and how far it has got. No flow runs on it. */
   agentCall: AgentCallPlan | null;
+  /** Set while the call is on a Leave a message for an agent step. `gather` is then that step's PIN or message. */
+  message: MessagePlan | null;
   /** The personal agents' messages still to play, one at a time, before `rest`. The first is playing now. */
   messages: MessageAudio[];
   /** The phone's own words, for after the messages. */
@@ -1232,6 +1235,7 @@ async function onDeviceCloseBody(host: DeviceHost, ws: WebSocket, info: DeviceCl
     endCapture(host);
     settleCall(host, attached.kitId, state, "device_closed");
     closeProvider(host, state.session.generation);
+    keepMessageCutShort(host, attached.kitId);
     hearCallCutShort(host);
     flushMedia(host);
     state = hangup(state, state.session.generation).state;
@@ -1471,6 +1475,7 @@ export async function endBoundSession(
   endCapture(host);
   settleCall(host, kitId, gate.state, reason);
   closeProvider(host, generation);
+  keepMessageCutShort(host, kitId);
   hearCallCutShort(host);
   flushMedia(host);
   const ended = hangup(gate.state, generation);
@@ -2045,6 +2050,7 @@ async function finishPendingBind(host: DeviceHost, kitId: string): Promise<void>
         listener: null,
         answered: false,
         agentCall,
+        message: loaded.message,
         messages,
         rest: spoken,
         spokenOver: new VoiceListener(0),
@@ -2202,7 +2208,12 @@ function startListening(host: DeviceHost, kitId: string, state: KitMachineState,
     ? { kind: "either", keys: new DtmfListener(), voice: new VoiceListener(gather.timeoutMs), digits: "" }
     : gather.input === "dtmf"
       ? { kind: "dtmf", keys: new DtmfListener(), digits: "" }
-      : { kind: "speech", voice: new VoiceListener(Math.min(gather.timeoutMs, SPEECH_ANSWER_MAX_MS)) };
+      : {
+          kind: "speech",
+          voice: plan.message
+            ? new VoiceListener(gather.timeoutMs, MESSAGE_QUIET_MS, MESSAGE_START_MS)
+            : new VoiceListener(Math.min(gather.timeoutMs, SPEECH_ANSWER_MAX_MS)),
+        };
   // Frames the phone numbered while the Worker spoke were dropped; none may wait on bytes that will not come.
   host.memory.uplink = [];
   state.speech = { generation: session.generation, then: "gather", listenUntil: Date.now() + gather.timeoutMs };
@@ -2263,6 +2274,10 @@ async function finishListening(host: DeviceHost, kitId: string, state: KitMachin
   let value: string | null;
   if (listener.kind === "dtmf") value = listener.digits || null;
   else value = listener.voice.heard() ? await transcribeAnswer(host.env, listener.voice.audio()) : null;
+  if (plan.message) {
+    await continueMessage(host, kitId, plan, plan.message, value);
+    return;
+  }
   const gate = host.gate(kitId);
   if (!gate.ok || gate.state.session?.generation !== session.generation || host.memory.speech !== plan) return;
   host.memory.answers.push({ stepId: gather.id, ...(gather.label ? { label: gather.label } : {}), input: gather.input, value });
@@ -2271,17 +2286,74 @@ async function finishListening(host: DeviceHost, kitId: string, state: KitMachin
 }
 
 /**
+ * A Leave a message for an agent step after something was dialed or said: on to its next part, or to the rest of the
+ * flow. What was heard is never one of the call's answers, so a PIN reaches no webhook.
+ */
+async function continueMessage(host: DeviceHost, kitId: string, plan: SpeechPlan, message: MessagePlan, heard: string | null): Promise<void> {
+  const next = await messageTurn(host.env, kitId, message, heard);
+  if (host.memory.speech !== plan) return;
+  if ("ask" in next) {
+    const made = await synthesizeInTime(host.env, next.ask.promptText ?? "");
+    if (host.memory.speech !== plan) return;
+    if (made.ok && (await playWords(host, kitId, plan, [made.audio], next.ask))) return;
+  }
+  await continueFlow(host, kitId, message.nextStepId, "say" in next ? next.say : CANNOT_LEAVE);
+}
+
+/** People hang up when they have said their message. What was heard up to then still goes to the agent. */
+function keepMessageCutShort(host: DeviceHost, kitId: string): void {
+  const plan = host.memory.speech;
+  const message = plan?.message;
+  if (message?.stage !== "message" || plan?.listener?.kind !== "speech" || !plan.listener.voice.heard()) return;
+  const audio = plan.listener.voice.audio();
+  deferLog(host, async () => {
+    await messageTurn(host.env, kitId, message, await transcribeAnswer(host.env, audio));
+  });
+}
+
+/**
+ * The walk from one step, on past any Leave a message for an agent step this phone cannot use now, whose place a short
+ * apology takes. One it can use stops the walk like a question: `message` is set, and the stop is its first part.
+ */
+async function walkCall(
+  env: Env,
+  kitId: string,
+  flow: FlowRevision,
+  fromStepId: string | null,
+  answers: readonly FlowAnswer[] = [],
+  visits: Map<string, number> = new Map(),
+): Promise<{ walk: Walk; message: MessagePlan | null }> {
+  let walk = walkFrom(flow, fromStepId, answers, visits);
+  while (walk.stop.kind === "agent_message") {
+    const step = walk.stop.step;
+    const opened = await openMessage(env, kitId, step);
+    if (opened) return { walk: { ...walk, stop: { kind: "gather", step: opened.ask } }, message: opened.plan };
+    const on = walkFrom(flow, step.nextStepId, answers, visits);
+    walk = {
+      texts: [...walk.texts, ...on.texts],
+      webhooks: [...walk.webhooks, ...on.webhooks],
+      says: [...walk.says, ...on.says],
+      calendars: [...walk.calendars, ...on.calendars],
+      spoken: [...walk.spoken, { id: step.id, type: "play", text: CANNOT_LEAVE, nextStepId: null }, ...on.spoken],
+      stop: on.stop,
+    };
+  }
+  return { walk, message: null };
+}
+
+/**
  * The flow after an answer: sends the texts and webhooks it meets, speaks its words, and then asks the next question,
  * opens Talk to AI, or hangs up. Talk to AI opens only when the phone's AI switch is on and Gemini is set up; otherwise
- * the call says what it has to say and hangs up.
+ * the call says what it has to say and hangs up. `first` is said before anything else.
  */
-async function continueFlow(host: DeviceHost, kitId: string, fromStepId: string | null): Promise<void> {
+async function continueFlow(host: DeviceHost, kitId: string, fromStepId: string | null, first?: string): Promise<void> {
   const plan = host.memory.speech;
   const start = host.gate(kitId);
   if (!plan || !start.ok || !start.state.session || start.state.session.generation !== plan.generation) return;
   const generation = plan.generation;
   const answers = [...host.memory.answers];
-  const walk = walkFrom(plan.flow, fromStepId, answers, plan.visits);
+  const { walk, message } = await walkCall(host.env, kitId, plan.flow, fromStepId, answers, plan.visits);
+  if (host.memory.speech !== plan) return;
   // As after Talk to AI: a walk that ends in a loop or a step the Worker does not run sends nothing.
   const sends = walk.stop.kind !== "loop" && walk.stop.kind !== "unsupported";
   if (sends && walk.texts.length > 0) deferLog(host, () => sendStepTexts(host.env, kitId, walk.texts).then(() => undefined));
@@ -2310,13 +2382,13 @@ async function continueFlow(host: DeviceHost, kitId: string, fromStepId: string 
       plan.companionActions = callPlan.companionActions;
     } else noteProvider(host, "flow_agent_unavailable");
   }
-  const words = wordsOf(walk.says, gather);
+  const says = [...(first === undefined ? [] : [first]), ...walk.spoken.flatMap((step) => (step.type === "play" ? [step.text] : []))];
   const frames: Uint8Array[] = [];
   const canSpeak = ttsConfigured(host.env) && walk.says.length <= SAYS_BEFORE_MAX;
   // A spoken answer needs Workers AI too; without it, or without speech, the question cannot be asked.
   if (then === "gather" && !canSpeak) then = "hangup";
   if (canSpeak) {
-    for (const text of then === "gather" ? words : wordsOf(walk.says, null)) {
+    for (const text of then === "gather" && gather?.promptText ? [...says, gather.promptText] : says) {
       const made = await synthesizeInTime(host.env, text);
       if (host.memory.speech !== plan) return;
       if (made.ok) frames.push(...splitEven(new Uint8Array(made.audio)));
@@ -2362,6 +2434,7 @@ async function continueFlow(host: DeviceHost, kitId: string, fromStepId: string 
   }
   plan.frames = frames;
   plan.gather = gather;
+  plan.message = message;
   plan.listener = null;
   plan.answered = false;
   state.speech = { generation, then };
@@ -2466,8 +2539,14 @@ async function speakAgentWords(host: DeviceHost, kitId: string, plan: SpeechPlan
   const gate = host.gate(kitId);
   if (host.memory.speech !== plan || call.turn !== turn || !gate.ok || gate.state.session?.generation !== plan.generation) return true;
   const audio = made.flatMap((part) => (part.ok ? [part.audio] : []));
+  return audio.length === words.length && playWords(host, kitId, plan, audio, gather);
+}
+
+/** Plays words already made into speech, then listens (`gather`) or hangs up. False when the call or its phone is gone. */
+async function playWords(host: DeviceHost, kitId: string, plan: SpeechPlan, audio: ArrayBuffer[], gather: GatherStep | null): Promise<boolean> {
+  const gate = host.gate(kitId);
   const ws = currentDevice(host);
-  if (audio.length !== words.length || !ws) return false;
+  if (!ws || !gate.ok || gate.state.session?.generation !== plan.generation) return false;
   plan.frames = audio.flatMap((part) => splitEven(new Uint8Array(part)));
   plan.gather = gather;
   plan.listener = null;
@@ -2785,6 +2864,7 @@ async function localHangup(
   endCapture(host);
   settleCall(host, kitId, ended.state, "local");
   closeProvider(host, generation);
+  keepMessageCutShort(host, kitId);
   hearCallCutShort(host);
   flushMedia(host);
   ended.state.flowActivated = false;
@@ -3121,6 +3201,8 @@ async function loadAssignment(
       speechOnly: boolean;
       /** The Ask a question step the walk from the entry stops at, or null. */
       gather: GatherStep | null;
+      /** Set when that question is the first part of a Leave a message for an agent step. */
+      message: MessagePlan | null;
       /** How often the walk from the entry reached each step: counted on for the rest of the call. */
       visits: Map<string, number>;
     }
@@ -3181,7 +3263,7 @@ async function loadAssignment(
   }
   // The step runner walks from the entry through Send a text steps; the call opens the Talk to AI step it reaches.
   const visits = new Map<string, number>();
-  const walk = walkFrom(validated.flow, validated.flow.entryStepId, [], visits);
+  const { walk, message } = await walkCall(env, kitId, validated.flow, validated.flow.entryStepId, [], visits);
   const entry = walk.stop.kind === "agent" ? walk.stop.step : undefined;
   const gather = walk.stop.kind === "gather" ? walk.stop.step : null;
   const plan = entry ? await agentCallPlan(env, entry) : { prompt: "", language: agentStepLanguage({}), provider: "gemini" as const, voice: null };
@@ -3198,6 +3280,7 @@ async function loadAssignment(
     spokenBefore: runs ? walk.spoken : [],
     speechOnly: walk.stop.kind === "end" || gather !== null,
     gather,
+    message,
     visits,
   };
 }
@@ -3218,6 +3301,7 @@ function agentAssignment(call: AgentCallPlan): Extract<Awaited<ReturnType<typeof
     saysBefore: [],
     spokenBefore: [],
     speechOnly: true,
+    message: null,
     gather: acceptPrompt(call),
     visits: new Map(),
   };
@@ -3244,6 +3328,7 @@ function wordsOnly(name: string, words: string[]): Extract<Awaited<ReturnType<ty
     spokenBefore: says,
     speechOnly: true,
     gather: null,
+    message: null,
     visits: new Map(),
   };
 }
@@ -3280,11 +3365,6 @@ async function agentCallPlan(
   return { prompt: promptBodyForCall(entry, tableBody), language: agentStepLanguage(entry), provider: stepAgent(entry), voice: entry.voice ?? null, companionActions: entry.companionActions };
 }
 
-/** The words a stretch of the call speaks: its Say a message steps, then the question's prompt when it ends on one. */
-function wordsOf(says: readonly SayStep[], gather: GatherStep | null): string[] {
-  return [...says.map((say) => say.text), ...(gather?.promptText ? [gather.promptText] : [])];
-}
-
 /** Say a message steps among these, which `SAYS_BEFORE_MAX` limits. Read my calendar steps are not counted. */
 function sayCount(steps: readonly SpokenStep[]): number {
   return steps.filter((step) => step.type !== "calendar").length;
@@ -3307,15 +3387,15 @@ function alarmFlowRuns(row: { revision: number; definition_json: string }, env: 
     const validated = validateFlow(parsed, { extraEmergencyNumbers, storedPrompt: true });
     if (!validated.ok) return false;
     const walk = walkFrom(validated.flow, validated.flow.entryStepId);
-    if (walk.stop.kind !== "agent" && walk.stop.kind !== "end" && walk.stop.kind !== "gather") return false;
+    if (walk.stop.kind !== "agent" && walk.stop.kind !== "end" && walk.stop.kind !== "gather" && walk.stop.kind !== "agent_message") return false;
     // Words that cannot be spoken would refuse the call when answered; better to ring with the fallback.
     const gather = walk.stop.kind === "gather" ? walk.stop.step : null;
     const voiced = walk.spoken.filter((step) => spokenAloud(step, walk.stop.kind === "agent"));
-    const speaks = voiced.length > 0 || Boolean(gather?.promptText) || gather?.input === "speech";
+    const speaks = voiced.length > 0 || Boolean(gather?.promptText) || gather?.input === "speech" || walk.stop.kind === "agent_message";
     if (speaks && !ttsConfigured(env)) return false;
     if (sayCount(walk.spoken) > SAYS_BEFORE_MAX || calendarCount(walk.spoken) > CALENDAR_STEPS_MAX) return false;
     // A flow that only hangs up, with nothing to say or send, would wake someone for nothing.
-    return walk.stop.kind === "agent" || walk.stop.kind === "gather" || walk.spoken.length > 0 || walk.texts.length > 0 || walk.webhooks.length > 0;
+    return walk.stop.kind !== "end" || walk.spoken.length > 0 || walk.texts.length > 0 || walk.webhooks.length > 0;
   } catch {
     return false;
   }
@@ -3978,7 +4058,7 @@ async function sendStepTextsFrom(
     const extraEmergencyNumbers = parseExtraEmergencyNumbers((env as { EMERGENCY_EXTRA_NUMBERS?: unknown }).EMERGENCY_EXTRA_NUMBERS);
     const validated = validateFlow(parsed, { extraEmergencyNumbers, storedPrompt: true });
     if (!validated.ok) return;
-    const walk = walkFrom(validated.flow, from.stepId, answers);
+    const { walk } = await walkCall(env, kitId, validated.flow, from.stepId, answers);
     // A loop of texts sends nothing, so a mistake in a flow cannot spend the hour's texts.
     if (walk.stop.kind === "loop") return;
     if (until === "agent" && walk.stop.kind !== "agent") return;

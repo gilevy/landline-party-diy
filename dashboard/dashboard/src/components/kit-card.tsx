@@ -39,6 +39,7 @@ const PICKUP_FLOW: Record<KitRow["entryType"], string> = {
   text: "Send a text",
   webhook: "Send to a webhook",
   calendar: "Read my calendar",
+  agent_message: "Leave a message for an agent",
 };
 
 export function KitCard({

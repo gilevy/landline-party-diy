@@ -191,8 +191,17 @@ export class VoiceListener {
   private block = new Int16Array(VOICE_BLOCK);
   private filled = 0;
   private readonly maxBytes: number;
+  private silentMs = 0;
+  private readonly quietEndMs: number;
+  private readonly startMs: number;
 
-  constructor(maxMs: number) {
+  /**
+   * `quietEndMs` is the pause that ends it, longer for a message than for an answer. With `startMs`, it also ends when
+   * nobody has begun to talk by then.
+   */
+  constructor(maxMs: number, quietEndMs = QUIET_END_MS, startMs = Infinity) {
+    this.quietEndMs = quietEndMs;
+    this.startMs = startMs;
     this.maxBytes = Math.floor((maxMs / 1000) * ANSWER_SAMPLE_RATE) * 2;
   }
 
@@ -213,6 +222,7 @@ export class VoiceListener {
         this.voicedMs += blockMs;
         this.quietMs = 0;
       } else if (this.started) this.quietMs += blockMs;
+      else this.silentMs += blockMs;
     }
     if (this.started && this.bytes < this.maxBytes) {
       const room = this.maxBytes - this.bytes;
@@ -224,8 +234,8 @@ export class VoiceListener {
   }
 
   finished(): boolean {
-    if (this.bytes >= this.maxBytes) return true;
-    return this.voicedMs >= VOICE_MIN_MS && this.quietMs >= QUIET_END_MS;
+    if (this.bytes >= this.maxBytes || this.silentMs >= this.startMs) return true;
+    return this.voicedMs >= VOICE_MIN_MS && this.quietMs >= this.quietEndMs;
   }
 
   /** Whether anything like a voice was heard. */

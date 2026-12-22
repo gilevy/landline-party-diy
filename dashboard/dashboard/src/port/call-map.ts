@@ -1,13 +1,13 @@
 import { AGENT_PROMPT_LIMITS, agentPromptText } from "../../../shared/contracts/agent-prompt";
-import { CALENDAR_ID_PATTERN } from "../../../shared/contracts/flow";
+import { AGENT_ID_PATTERN, CALENDAR_ID_PATTERN } from "../../../shared/contracts/flow";
 import { ADDRESS_PROBLEMS, checkAddress } from "../../../shared/schema/address";
-import type { CalendarSettings, FlowQuestion, FlowSteps, FlowText } from "./flow-texts";
+import type { CalendarSettings, FlowMenu, FlowQuestion, FlowSteps, FlowText, MenuAction } from "./flow-texts";
 
 /**
  * The Call Map: one picture of what happens on a call, edited in place and saved with one Save. These are its rules
  * and limits, kept apart from the screen so they can be tested on their own. The order of the blocks is the engine's
- * fixed order: texts as the call connects, spoken messages, Read my calendar, a question, webhooks, then Talk to AI
- * or Hang up, and texts after the call.
+ * fixed order: texts as the call connects, spoken messages, Read my calendar, a question, webhooks, a keypad menu, then Talk
+ * to AI or Hang up, and texts after the call.
  */
 
 export const TEXT_MAX = 500;
@@ -23,6 +23,14 @@ export const WAIT_MAX = { dtmf: 120, speech: 60 } as const;
 export const LABEL_MAX = 40;
 
 export const NEW_QUESTION: FlowQuestion = { label: "", prompt: "", input: "dtmf", maxDigits: 1, waitSeconds: 15 };
+/** Keys 1 to 9. The phone keeps # to end an answer. */
+export const MENU_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const;
+export const NEW_ACTION: { [K in MenuAction["does"]]: Extract<MenuAction, { does: K }> } = {
+  webhook: { does: "webhook", address: "" },
+  message: { does: "message", agentId: "", requirePin: false },
+  say: { does: "say", text: "" },
+};
+export const NEW_MENU: FlowMenu = { prompt: "", waitSeconds: 8, keys: [{ key: "1", action: NEW_ACTION.webhook }] };
 export const NEW_CALENDAR: CalendarSettings = { calendarId: "primary", days: 1, events: "all", details: ["time", "title"], deliver: "say" };
 
 const CONTROL = /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
@@ -55,6 +63,7 @@ export type BlockRef =
   | { kind: "calendar" }
   | { kind: "question" }
   | { kind: "webhook"; index: number }
+  | { kind: "menu" }
   | { kind: "then" }
   | { kind: "after"; index: number };
 
@@ -74,6 +83,7 @@ export function blocksOf(plan: CallPlan): BlockRef[] {
     ...(plan.calendar ? [{ kind: "calendar" } as const] : []),
     ...(plan.question ? [{ kind: "question" } as const] : []),
     ...plan.webhooks.map((_, index): BlockRef => ({ kind: "webhook", index })),
+    ...(plan.menu ? [{ kind: "menu" } as const] : []),
     { kind: "then" },
     ...plan.after.map((_, index): BlockRef => ({ kind: "after", index })),
   ];
@@ -92,6 +102,8 @@ export function blockName(ref: BlockRef, plan: CallPlan): string {
       return "Ask a question";
     case "webhook":
       return plan.webhooks.length > 1 ? `Webhook ${ref.index + 1}` : "Webhook";
+    case "menu":
+      return "Keypad menu";
     case "then":
       return "Then";
     case "after":
@@ -115,6 +127,8 @@ export function blockEdited(ref: BlockRef, saved: CallPlan, plan: CallPlan): boo
       return !same(saved.calendar, plan.calendar);
     case "question":
       return !same(saved.question, plan.question) || !same(saved.thanks, plan.thanks);
+    case "menu":
+      return !same(saved.menu, plan.menu);
     case "then":
       return saved.ai !== plan.ai || saved.prompt !== plan.prompt;
   }
@@ -134,6 +148,7 @@ export function changeCount(saved: CallPlan, plan: CallPlan): number {
     (same(saved.calendar, plan.calendar) ? 0 : 1) +
     (same(saved.question, plan.question) && same(saved.thanks, plan.thanks) ? 0 : 1) +
     listChanges(saved.webhooks, plan.webhooks) +
+    (same(saved.menu, plan.menu) ? 0 : 1) +
     (saved.ai !== plan.ai || saved.prompt !== plan.prompt ? 1 : 0) +
     listChanges(saved.after, plan.after)
   );
@@ -179,7 +194,7 @@ function textProblem(where: string, item: FlowText): string | null {
  * older prompt the stricter rules would refuse does not stop an unrelated edit.
  */
 export function planProblem(plan: CallPlan, promptChanged: boolean): PlanProblem | null {
-  if (plan.says.length === 0 && !plan.question && !plan.calendar && !plan.ai) {
+  if (plan.says.length === 0 && !plan.question && !plan.calendar && !plan.menu && !plan.ai) {
     return { block: { kind: "then" }, message: "Say something, ask something, read your calendar, or let the AI answer: a call with none of them would only hang up." };
   }
   for (const [index, item] of plan.before.entries()) {
@@ -220,6 +235,10 @@ export function planProblem(plan: CallPlan, promptChanged: boolean): PlanProblem
     const checked = checkAddress(item.trim(), "https");
     if (!checked.ok) return { block: { kind: "webhook", index }, message: `${blockName({ kind: "webhook", index }, plan)}: ${ADDRESS_PROBLEMS[checked.reason]}` };
   }
+  if (plan.menu) {
+    const bad = menuProblem(plan.menu);
+    if (bad) return { block: { kind: "menu" }, message: bad };
+  }
   if (promptChanged && plan.prompt !== null) {
     const bad = promptProblem(plan.prompt);
     if (bad) return { block: { kind: "then" }, message: bad };
@@ -230,6 +249,32 @@ export function planProblem(plan: CallPlan, promptChanged: boolean): PlanProblem
     if (bad) return { block: { kind: "after", index }, message: bad };
   }
   return null;
+}
+
+function menuProblem(menu: FlowMenu): string | null {
+  const bad = wordsProblem("Keypad menu", menu.prompt);
+  if (bad) return bad;
+  const wait = menu.waitSeconds;
+  if (!Number.isInteger(wait) || wait < 1 || wait > WAIT_MAX.dtmf) return `Keypad menu: wait between 1 and ${WAIT_MAX.dtmf} seconds.`;
+  if (menu.keys.length === 0) return "Keypad menu: add at least one key.";
+  for (const [index, { key, action }] of menu.keys.entries()) {
+    if (menu.keys.findIndex((item) => item.key === key) !== index) return `Keypad menu: key ${key} is there twice.`;
+    if (action.does === "webhook") {
+      const checked = checkAddress(action.address.trim(), "https");
+      if (!checked.ok) return `Key ${key}: ${ADDRESS_PROBLEMS[checked.reason]}`;
+    } else if (action.does === "message") {
+      if (!AGENT_ID_PATTERN.test(action.agentId)) return `Key ${key}: choose which agent the message is for.`;
+    } else {
+      const words = wordsProblem(`Key ${key}`, action.text);
+      if (words) return words;
+    }
+  }
+  return null;
+}
+
+function tidyAction(action: MenuAction): MenuAction {
+  if (action.does === "webhook") return { ...action, address: action.address.trim() };
+  return action.does === "say" ? { ...action, text: action.text.trim() } : action;
 }
 
 function promptProblem(text: string): string | null {
@@ -252,13 +297,16 @@ export function tidyPlan(plan: CallPlan): CallPlan {
     question,
     webhooks: plan.webhooks.map((item) => item.trim()),
     thanks: question ? plan.thanks.map((item) => item.trim()) : [],
+    menu: plan.menu
+      ? { ...plan.menu, prompt: plan.menu.prompt.trim(), keys: plan.menu.keys.map((item) => ({ key: item.key, action: tidyAction(item.action) })) }
+      : null,
     ai: plan.ai,
     prompt: plan.prompt,
   };
 }
 
 /** A step the owner can add, and where it goes. Steps with a set place are put there, and the map scrolls to them. */
-export type AddChoice = "before" | "say" | "calendar" | "question" | "webhook" | "after";
+export type AddChoice = "before" | "say" | "calendar" | "question" | "menu" | "webhook" | "after";
 
 export interface AddOption {
   choice: AddChoice;
@@ -288,6 +336,12 @@ export function addOptions(plan: CallPlan, hasAgent: boolean): { heard: AddOptio
         label: "Ask a question",
         note: "Keypad or spoken answer, after the calendar",
         blocked: plan.question ? "A call can ask one question for now." : null,
+      },
+      {
+        choice: "menu",
+        label: "Keypad menu",
+        note: "Press 1 for this, 2 for that, like speed dial. Last, before the call goes on",
+        blocked: plan.menu ? "A call can have one menu for now." : null,
       },
     ],
     silent: [
@@ -334,6 +388,8 @@ export function withAdded(plan: CallPlan, choice: AddChoice, at?: number): { pla
       return { plan: { ...plan, calendar: { ...NEW_CALENDAR, details: [...NEW_CALENDAR.details] } }, block: { kind: "calendar" } };
     case "question":
       return { plan: { ...plan, question: { ...NEW_QUESTION } }, block: { kind: "question" } };
+    case "menu":
+      return { plan: { ...plan, menu: { ...NEW_MENU, keys: [...NEW_MENU.keys] } }, block: { kind: "menu" } };
     case "webhook":
       return { plan: { ...plan, webhooks: [...plan.webhooks, ""] }, block: { kind: "webhook", index: plan.webhooks.length } };
   }
@@ -354,6 +410,8 @@ export function withRemoved(plan: CallPlan, ref: BlockRef): CallPlan {
       return { ...plan, calendar: null };
     case "question":
       return { ...plan, question: null, thanks: [] };
+    case "menu":
+      return { ...plan, menu: null };
     case "then":
       return plan;
   }

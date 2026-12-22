@@ -375,7 +375,7 @@ export interface BuilderStepEntry {
 export const BUILDER_STEPS: readonly BuilderStepEntry[] = [
   { id: "say", name: "Say a message", summary: "The phone speaks words you type, then talks to the AI or hangs up.", integrationId: null, runs: true },
   { id: "ask", name: "Ask a question", summary: "The phone asks something and hears the answer: keys pressed on the keypad, or a spoken reply.", integrationId: null, runs: true },
-  { id: "keypad_menu", name: "Keypad menu", summary: "Ask the caller to press a key and go different ways.", integrationId: null, runs: false },
+  { id: "keypad_menu", name: "Keypad menu", summary: "Ask the caller to press a key. Each key sends a webhook, leaves a message for an agent, or says something.", integrationId: null, runs: true },
   { id: "talk_to_ai", name: "Talk to AI", summary: "The caller has a conversation with an AI voice.", integrationId: "gemini", runs: true },
   { id: "call_phone", name: "Call another phone", summary: "Ring one of your own phones and connect the call.", integrationId: null, runs: false },
   { id: "call_number", name: "Call a number", summary: "Ring a real phone number outside your phones.", integrationId: "twilio", runs: false },

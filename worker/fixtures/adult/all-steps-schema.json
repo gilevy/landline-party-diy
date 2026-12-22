@@ -39,8 +39,9 @@
       "events": "all",
       "details": ["time", "title"],
       "deliver": "say",
-      "nextStepId": "hangup_done"
+      "nextStepId": "message_left"
     },
+    { "id": "message_left", "type": "agent_message", "agentId": "agt_0123456789abcdef", "requirePin": true, "nextStepId": "hangup_done" },
     { "id": "hangup_done", "type": "hangup", "reason": "completed" }
   ]
 }
