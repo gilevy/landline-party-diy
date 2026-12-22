@@ -19,6 +19,7 @@ import {
   type Refused,
 } from "./grants";
 import { MINUTES, briefText, phoneVoice } from "./conversation";
+import { endLiveCalls } from "./live";
 
 /**
  * A personal agent's call: it rings one phone, says who is calling in the Worker's own fixed words and waits for the
@@ -296,12 +297,12 @@ export async function cancelCall(env: Env, agentId: string, callId: string): Pro
   return readCall(env, agentId, callId);
 }
 
-/** Cancels every call an agent has open, but for the one named: it was revoked, or told to stop on another phone. */
+/** Cancels every call an agent has open, and takes it off any it joined, but for the one named: it was revoked, or told to stop on another phone. */
 export async function cancelOpenCalls(env: Env, agentId: string, except: string | null = null): Promise<void> {
   const rows = await env.CONFIG_DB.prepare("SELECT call_id FROM agent_call WHERE agent_id = ? AND status IN ('ringing', 'answered') AND placed_at > ?")
     .bind(agentId, Date.now() - CALL_LOST_MS)
     .all<{ call_id: string }>();
-  await Promise.allSettled(rows.results.filter((row) => row.call_id !== except).map((row) => cancelCall(env, agentId, row.call_id)));
+  await Promise.allSettled([...rows.results.filter((row) => row.call_id !== except).map((row) => cancelCall(env, agentId, row.call_id)), endLiveCalls(env, agentId, except)]);
 }
 
 /** Cancels every call open on a phone that was just closed to agents' calls. */

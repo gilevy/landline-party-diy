@@ -4,6 +4,7 @@ import { householdTimeZone } from "../local-time";
 import { callView, cancelOpenCalls, cancelPhoneCalls } from "./calls";
 import { AGENT_LIMITS, AGENT_SCOPES, PHONE_ACCESS, mintAgentToken, pauseAgent, scopesOf, wordsToSpeak, type PhoneAccess } from "./grants";
 import { addToInbox } from "./messages";
+import { removeStart, saveStart, startableAgents } from "./start";
 
 /**
  * The owner's side of personal agents: make a grant and its token, open phones to agents, see what each agent did, and
@@ -11,10 +12,11 @@ import { addToInbox } from "./messages";
  *
  *   GET  /v0/agents                       agents, every phone's agent settings, and the household time zone
  *   POST /v0/agents                       { name, kitIds, scopes, shareAnswers?, expiresInDays?, ringsPerHour?, ringsPerDay? }
- *   GET  /v0/agents/:id                   one agent, its calls (the ring log) and its messages
+ *   GET  /v0/agents/:id                   one agent, its calls (the ring log), live calls and messages
  *   POST /v0/agents/:id/pause | /resume | /revoke
  *   POST /v0/agents/:id/renew             { expiresInDays? }: the same token works for that long from now
  *   POST /v0/agents/:id/messages          { kitId, text }: a household message for the agent to read
+ *   POST /v0/agents/:id/start             { url, key }: the webhook that starts the agent for a call, or { url: null } for none
  *   POST /v0/agents/phones/:kitId         { access, from?, to?, ringsPerHour?, ringsPerDay?, shareAnswers? }
  */
 
@@ -73,7 +75,7 @@ export async function agentsRoute(request: Request, env: Env, pathname: string, 
 
 async function agentsRouteBody(request: Request, env: Env, pathname: string, deps: AgentRouteDeps, operatorId: string): Promise<Response> {
   const reply = (body: Record<string, unknown>, status = 200) => deps.json(envelope(body), status);
-  const one = /^\/v0\/agents\/(agt_[0-9a-f]{16})(\/pause|\/resume|\/revoke|\/renew|\/messages)?$/.exec(pathname);
+  const one = /^\/v0\/agents\/(agt_[0-9a-f]{16})(\/pause|\/resume|\/revoke|\/renew|\/messages|\/start)?$/.exec(pathname);
   const agentId = one?.[1] ?? "";
   if (request.method === "GET") {
     if (pathname === "/v0/agents") {
@@ -123,7 +125,15 @@ async function agentsRouteBody(request: Request, env: Env, pathname: string, dep
     const messageId = allowed && typeof body?.text === "string" ? await addToInbox(env, agentId, String(body.kitId), body.text) : null;
     return messageId ? reply({ messageId }, 201) : reply({ error: "invalid_message" }, 400);
   }
-  if (one[2] === "/renew") {
+  if (one[2] === "/start") {
+    const body = record(await deps.readBody(request, 8192));
+    if (body?.url === null) await removeStart(env, agentId);
+    else {
+      const saved = body ? await saveStart(env, agentId, { url: body.url, key: body.key }, operatorId) : false;
+      if (!saved) return saved === null ? reply({ error: "not_configured" }, 503) : reply({ error: "invalid_start" }, 400);
+    }
+    await deps.note(env, "personal_agent_start_saved");
+  } else if (one[2] === "/renew") {
     const days = within(record(await deps.readBody(request, 1024))?.expiresInDays, AGENT_LIMITS.tokenDays);
     if (days === null) return reply({ error: "invalid_agent" }, 400);
     await env.CONFIG_DB.batch([
@@ -145,6 +155,7 @@ async function agentsRouteBody(request: Request, env: Env, pathname: string, dep
       env.CONFIG_DB.prepare("DELETE FROM agent_message WHERE agent_id = ?").bind(agentId),
     ]);
     await cancelOpenCalls(env, agentId);
+    await removeStart(env, agentId);
     await deps.note(env, "personal_agent_revoked");
   }
   return reply({ agent: (await listAgents(env, agentId))[0] });
@@ -229,6 +240,7 @@ async function listAgents(env: Env, only?: string): Promise<Record<string, unkno
     .bind(only ?? null)
     .all<AgentRow>();
   const phones = await env.CONFIG_DB.prepare("SELECT agent_id, kit_id FROM personal_agent_phone ORDER BY kit_id").all<{ agent_id: string; kit_id: string }>();
+  const startable = await startableAgents(env);
   const now = Date.now();
   return rows.results.map((row) => ({
     agentId: row.agent_id,
@@ -237,6 +249,8 @@ async function listAgents(env: Env, only?: string): Promise<Record<string, unkno
     kitIds: phones.results.filter((phone) => phone.agent_id === row.agent_id).map((phone) => phone.kit_id),
     scopes: scopesOf(row.scopes),
     shareAnswers: row.share_answers === 1,
+    // Whether it has a way to be started. The address and its key are never shown again.
+    canStart: startable.has(row.agent_id),
     ringsPerHour: row.rings_per_hour,
     ringsPerDay: row.rings_per_day,
     createdAt: new Date(row.created_at).toISOString(),
@@ -253,7 +267,12 @@ async function agentLog(env: Env, agentId: string): Promise<Record<string, unkno
   const messages = await env.CONFIG_DB.prepare("SELECT message_id, kit_id, direction, body, created_at FROM agent_message WHERE agent_id = ? ORDER BY seq DESC LIMIT ?")
     .bind(agentId, LOG_ROWS)
     .all<{ message_id: string; kit_id: string; direction: string; body: string; created_at: number }>();
+  const live = await env.CONFIG_DB.prepare("SELECT call_id, kit_id, started_at, joined_at, ended_at FROM agent_live_call WHERE agent_id = ? ORDER BY started_at DESC LIMIT ?")
+    .bind(agentId, LOG_ROWS)
+    .all<{ call_id: string; kit_id: string; started_at: number; joined_at: number | null; ended_at: number | null }>();
+  const at = (time: number | null) => (time === null ? null : new Date(time).toISOString());
   return {
+    liveCalls: live.results.map((row) => ({ callId: row.call_id, kitId: row.kit_id, startedAt: at(row.started_at), joinedAt: at(row.joined_at), endedAt: at(row.ended_at) })),
     calls: calls.results.map((row) => ({ ...callView(row), reason: row.reason, question: row.question, brief: row.brief ?? null })),
     messages: messages.results.map((row) => ({
       messageId: row.message_id,

@@ -188,6 +188,7 @@ export function nextTargets(step: FlowStep): string[] {
     case "webhook":
     case "calendar":
     case "agent_message":
+    case "connect_agent":
       return step.nextStepId ? [step.nextStepId] : [];
     case "branch":
       return [...step.cases.map((item) => item.nextStepId), ...(step.defaultStepId ? [step.defaultStepId] : [])];

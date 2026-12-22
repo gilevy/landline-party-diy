@@ -9,6 +9,7 @@ import {
 } from "../../../shared/contracts/presence";
 import { GROUP_LIMITS } from "../../../shared/contracts/group";
 import { FIRMWARE_LIMITS, isOrderableFirmwareVersion, isRoomFilter } from "../../../shared/contracts/firmware";
+import type { LiveReply, LiveRequest } from "../agents/live";
 import { PRODUCT_PROPOSALS } from "../../../shared/contracts/proposals";
 import {
   acceptDeviceSocket,
@@ -16,6 +17,7 @@ import {
   cancelDeviceRing,
   emptyLinkMemory,
   endBoundSession,
+  liveCallRequest,
   offerDeviceFirmware,
   sendDeviceRoomFilter,
   offerDeviceRing,
@@ -294,6 +296,12 @@ export class KitPresence extends DurableObject<Env> {
     if (typeof callId !== "string" || !this.gate(actingKitId).ok) return { ok: false };
     await cancelAgentCall(this.linkHost(), actingKitId, callId);
     return { ok: true };
+  }
+
+  /** A personal agent on the live call it was started for: joins it, waits for the caller, or answers. */
+  async liveCall(actingKitId: string, callId: string, request: LiveRequest): Promise<LiveReply> {
+    if (!this.gate(actingKitId).ok) return { ok: false };
+    return liveCallRequest(this.linkHost(), actingKitId, callId, request);
   }
 
   /**

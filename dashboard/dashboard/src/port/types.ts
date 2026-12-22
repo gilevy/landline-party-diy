@@ -815,6 +815,10 @@ export interface PersonalAgentRow {
   /** The phones it may reach, and whether it may leave and read messages. */
   kitIds: string[];
   messages: boolean;
+  /** It may join a call, has a way to be started, and is allowed to get what the caller says. A call needs all three. */
+  live: boolean;
+  canStart: boolean;
+  sharesAnswers: boolean;
 }
 export type PersonalAgentsResult =
   | {
@@ -822,6 +826,8 @@ export type PersonalAgentsResult =
       agents: PersonalAgentRow[];
       /** Phones the owner has opened to agents. */
       openKitIds: string[];
+      /** Phones that share what a caller says with agents. */
+      sharingKitIds: string[];
       /** The household PIN is set. Null when that could not be read. */
       pinSet: boolean | null;
     }

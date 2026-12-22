@@ -254,6 +254,7 @@ describe("flow texts", () => {
         { key: "1", action: { does: "webhook" as const, address: "https://hooks.example.com/one" } },
         { key: "2", action: { does: "message" as const, agentId: `agt_${"0".repeat(16)}`, requirePin: true } },
         { key: "3", action: { does: "say" as const, text: "Three." } },
+        { key: "4", action: { does: "connect" as const, agentId: `agt_${"0".repeat(16)}`, requirePin: false, whileWaiting: "jokes" as const } },
       ],
     };
     const question = { label: "", prompt: "How are you?", input: "speech" as const, maxDigits: 1, waitSeconds: 10 };
@@ -266,7 +267,7 @@ describe("flow texts", () => {
     // Every key's step goes on where no key goes on, and so does the end when the AI is switched off.
     const off = withFlowTexts(made, { before: [], after: [], ai: false })!;
     expect(readFlowTexts(off)).toMatchObject({ menu, ai: false });
-    expect(off.steps.filter((step) => step.id.startsWith("menu_key_")).map((step) => "nextStepId" in step && step.nextStepId)).toEqual(["hang_end_1", "hang_end_1", "hang_end_1"]);
+    expect(off.steps.filter((step) => step.id.startsWith("menu_key_")).map((step) => "nextStepId" in step && step.nextStepId)).toEqual(["hang_end_1", "hang_end_1", "hang_end_1", "hang_end_1"]);
     const gone = withFlowTexts(off, { before: [], after: [], menu: null, question: null, ai: true })!;
     expect(gone.steps).toHaveLength(base.steps.length);
     // A key that goes its own way is not a menu this editor can draw.

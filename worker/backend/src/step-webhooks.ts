@@ -37,7 +37,8 @@ export function stepWebhookEvent(step: WebhookStep, call: StepWebhookCall, phone
   };
 }
 
-function ownHost(env: unknown): string | null {
+/** This Worker's own host, which nothing it sends may go to. */
+export function ownHost(env: unknown): string | null {
   try {
     const origin = (env as { OPERATOR_ORIGIN?: string }).OPERATOR_ORIGIN;
     return origin ? new URL(origin).hostname : null;

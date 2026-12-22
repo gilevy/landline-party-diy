@@ -140,7 +140,7 @@ function fakeWorker(initial: IntegrationStatus["state"] = "not_set_up", checkRes
     if (method === "GET" && path === "/v0/agents") {
       return reply(200, {
         agents: [
-          { agentId: "agt_00000000000000a1", name: "Robin's helper", state: "active", kitIds: ["kit_desk"], scopes: ["messages", "ring"] },
+          { agentId: "agt_00000000000000a1", name: "Robin's helper", state: "active", kitIds: ["kit_desk"], scopes: ["messages", "ring", "live"] },
           { agentId: "agt_00000000000000a2", name: "Sam's helper", state: "active", kitIds: ["kit_other"], scopes: ["messages"] },
         ],
         phones: [{ kitId: "kit_desk", access: "messages" }],
@@ -547,6 +547,27 @@ describe("Send a text steps", () => {
     // Read back from the saved flow, not from what was typed.
     await waitFor(() => expect(saveButton(map)).toHaveTextContent("Saved"));
     expect(within(map).getByText("“Press 1 for my assistant, or 2 to leave it a message.”")).toBeInTheDocument();
+  });
+
+  it("connects a menu key to an agent, and says what is missing before anyone picks up", async () => {
+    const worker = fakeWorker();
+    renderAt(await livePort(worker), "/phones/kit_desk/flow", 0, undefined, LIVE);
+    const map = await callMap();
+    const user = userEvent.setup();
+    await addStep(user, map, /^Keypad menu/);
+    const menu = within(within(map).getByRole("group", { name: "Change keypad menu" }));
+    await user.type(menu.getByLabelText("What the phone says"), "Press 1 for my assistant.");
+    await user.selectOptions(menu.getByLabelText("What it does"), "connect");
+    await user.selectOptions(menu.getByLabelText("Agent"), "Sam's helper");
+    expect(menu.getByText("Sam's helper isn't allowed to join calls on this phone.")).toBeInTheDocument();
+    await user.selectOptions(menu.getByLabelText("Agent"), "Robin's helper");
+    expect(menu.getByLabelText("Until it joins")).toHaveValue("music");
+    await user.selectOptions(menu.getByLabelText("Until it joins"), "Tell jokes");
+    expect(menu.getByText(/^There is no way to start Robin's helper yet/)).toBeInTheDocument();
+    expect(within(map).getByText("1: connects to Robin's helper")).toBeInTheDocument();
+    await user.click(saveButton(map));
+    expect(await within(map).findByText("Saved. It applies from the next call.")).toBeInTheDocument();
+    expect(worker.flow().steps).toContainEqual({ id: "menu_key_1_1", type: "connect_agent", agentId: "agt_00000000000000a1", requirePin: false, whileWaiting: "jokes", nextStepId: "agent_entry" });
   });
 
   it("asks a keypad question, sends the answer to a typed webhook address, and thanks the caller", async () => {

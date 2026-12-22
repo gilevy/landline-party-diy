@@ -43,7 +43,7 @@ The test Worker serves the operator dashboard itself (`assets` in `wrangler.test
 1. Create the test database and put its id in `wrangler.test.jsonc` (`REPLACE_WITH_TEST_D1_DATABASE_ID`):
    `npx wrangler d1 create yada-diy-test-config`
 2. Replace `<subdomain>` in `OPERATOR_ORIGIN` with the account's workers.dev subdomain.
-3. Apply every pending migration (`backend/migrations/`, currently `0001`–`0023`) to that database:
+3. Apply every pending migration (`backend/migrations/`, currently `0001`–`0025`; there is no `0024` yet) to that database:
    `npx wrangler d1 migrations apply yada-diy-test-config --remote -c wrangler.test.jsonc`
    Do this before each deploy, never after. The Worker reads the columns `0008` adds (a group's ring time and
    version), so a Worker deployed ahead of that migration fails every dashboard read until it is applied. Without
@@ -117,7 +117,7 @@ A SIP line (Integrations, Advanced) is a line name, a gateway address and token,
 
 Alarms (migration 0017; each phone's Alarms tab): an alarm rings one phone at a time in the household time zone (`POST /v0/household/time-zone`, an IANA name; UTC until one is set) on chosen weekdays, or once. Picking up runs the behavior chosen for that alarm, or the phone's own; the phone's assignment does not change. A second cron, `* * * * *`, runs `fireDueAlarms`: each due alarm is claimed by moving its next time on in the same statement that checks it, then offered as an ordinary one-minute ring to that phone only. A phone in a call or offline is not rung, and an alarm more than 10 minutes overdue (the Worker was not running) is marked missed, not rung late. The kit is sent only `ring`. Talk to AI is told the local date and time at the start of every call, including test calls, and the alarm's name when an alarm rang. Routes: `GET`/`POST /v0/alarms`, `POST /v0/alarms/:id`, `POST /v0/alarms/:id/delete`; at most 40 alarms.
 
-Personal agents (migrations 0022 and 0023): your own assistant can leave a message on a phone, or ring one to ask a question or hold a short conversation, over MCP at `/mcp`. A keypad menu on the phone can take a message for one. Every phone is closed to agents until you open it. See [AGENT-MCP.md](AGENT-MCP.md).
+Personal agents (migrations 0022, 0023 and 0025): your own assistant can leave a message on a phone, or ring one to ask a question or hold a short conversation, over MCP at `/mcp`. A keypad menu on the phone can take a message for one, or bring one into the call. Every phone is closed to agents until you open it. See [AGENT-MCP.md](AGENT-MCP.md).
 
 - `OPERATOR_BOOTSTRAP_TOKEN` — at least 32 bytes of randomness (for example 32 random bytes, hex-encoded). Setup and reset refuse to run with a shorter value (`503 not_configured`).
 - `GEMINI_API_KEY` — **optional**, needed for AI agent calls. Sent only as the `x-goog-api-key` header of the Live connection, never in a URL, never to a kit or a browser.

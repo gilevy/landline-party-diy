@@ -1841,12 +1841,22 @@ export class WorkerHttpAdapter implements DashboardPort {
       (result) => result.pinConfigured,
       () => null,
     );
-    const agents = reply.body.agents as { agentId: string; name: string; state: PersonalAgentRow["state"]; kitIds: string[]; scopes: string[] }[];
-    const phones = reply.body.phones as { kitId: string; access: string }[];
+    const agents = reply.body.agents as { agentId: string; name: string; state: PersonalAgentRow["state"]; kitIds: string[]; scopes: string[]; shareAnswers: boolean; canStart?: boolean }[];
+    const phones = reply.body.phones as { kitId: string; access: string; shareAnswers: boolean }[];
     return {
       ok: true,
-      agents: agents.map(({ agentId, name, state, kitIds, scopes }) => ({ agentId, name, state, kitIds, messages: scopes.includes("messages") })),
+      agents: agents.map(({ agentId, name, state, kitIds, scopes, shareAnswers, canStart }) => ({
+        agentId,
+        name,
+        state,
+        kitIds,
+        messages: scopes.includes("messages"),
+        live: scopes.includes("live"),
+        canStart: canStart === true,
+        sharesAnswers: shareAnswers === true,
+      })),
       openKitIds: phones.filter((phone) => phone.access !== "off").map((phone) => phone.kitId),
+      sharingKitIds: phones.filter((phone) => phone.shareAnswers === true).map((phone) => phone.kitId),
       pinSet,
     };
   }

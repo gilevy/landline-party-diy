@@ -41,7 +41,8 @@
       "deliver": "say",
       "nextStepId": "message_left"
     },
-    { "id": "message_left", "type": "agent_message", "agentId": "agt_0123456789abcdef", "requirePin": true, "nextStepId": "hangup_done" },
+    { "id": "message_left", "type": "agent_message", "agentId": "agt_0123456789abcdef", "requirePin": true, "nextStepId": "agent_joined" },
+    { "id": "agent_joined", "type": "connect_agent", "agentId": "agt_0123456789abcdef", "requirePin": false, "whileWaiting": "music", "nextStepId": "hangup_done" },
     { "id": "hangup_done", "type": "hangup", "reason": "completed" }
   ]
 }
