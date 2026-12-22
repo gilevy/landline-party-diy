@@ -28,6 +28,7 @@ export const MENU_KEYS = ["1", "2", "3", "4", "5", "6", "7", "8", "9"] as const;
 export const NEW_ACTION: { [K in MenuAction["does"]]: Extract<MenuAction, { does: K }> } = {
   webhook: { does: "webhook", address: "" },
   message: { does: "message", agentId: "", requirePin: false },
+  connect: { does: "connect", agentId: "", requirePin: false, whileWaiting: "music" },
   say: { does: "say", text: "" },
 };
 export const NEW_MENU: FlowMenu = { prompt: "", waitSeconds: 8, keys: [{ key: "1", action: NEW_ACTION.webhook }] };
@@ -264,6 +265,8 @@ function menuProblem(menu: FlowMenu): string | null {
       if (!checked.ok) return `Key ${key}: ${ADDRESS_PROBLEMS[checked.reason]}`;
     } else if (action.does === "message") {
       if (!AGENT_ID_PATTERN.test(action.agentId)) return `Key ${key}: choose which agent the message is for.`;
+    } else if (action.does === "connect") {
+      if (!AGENT_ID_PATTERN.test(action.agentId)) return `Key ${key}: choose which agent to connect to.`;
     } else {
       const words = wordsProblem(`Key ${key}`, action.text);
       if (words) return words;

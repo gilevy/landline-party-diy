@@ -10,6 +10,7 @@ import {
   CALENDAR_ID_PATTERN,
   type CalendarDetail,
   FLOW_SCHEMA_VERSION,
+  HOLD_KINDS,
   SPEECH_ANSWER_MAX_MS,
   SPEECH_TEXT_LIMITS,
   isAgentLanguage,
@@ -552,15 +553,16 @@ function parseCalendar(raw: Record<string, unknown>): { ok: true; step: FlowStep
   };
 }
 
-/** Leave a message for an agent and Connect to my agent hold the same things. */
+/** Leave a message for an agent and Connect to my agent hold the same things, and the second says how the wait is filled. */
 function parsePersonalAgent(raw: Record<string, unknown>, type: "agent_message" | "connect_agent"): { ok: true; step: FlowStep } | { ok: false; code: FlowError["code"] } {
-  if (!exactKeys(raw, ["id", "type", "agentId", "requirePin", "nextStepId"])) return { ok: false, code: "invalid_flow" };
-  if (typeof raw.agentId !== "string" || !AGENT_ID_PATTERN.test(raw.agentId) || typeof raw.requirePin !== "boolean") {
-    return { ok: false, code: "invalid_flow" };
-  }
+  if (!exactKeys(raw, ["id", "type", "agentId", "requirePin", "nextStepId", ...(type === "connect_agent" ? ["whileWaiting"] : [])])) return { ok: false, code: "invalid_flow" };
+  if (typeof raw.agentId !== "string" || !AGENT_ID_PATTERN.test(raw.agentId) || typeof raw.requirePin !== "boolean") return { ok: false, code: "invalid_flow" };
   const nextStepId = optionalStepId(raw.nextStepId);
   if (nextStepId === undefined) return { ok: false, code: "invalid_id" };
-  return { ok: true, step: { id: raw.id as string, type, agentId: raw.agentId, requirePin: raw.requirePin, nextStepId } };
+  const step = { id: raw.id as string, agentId: raw.agentId, requirePin: raw.requirePin, nextStepId };
+  if (type === "agent_message") return { ok: true, step: { ...step, type } };
+  const whileWaiting = HOLD_KINDS.find((kind) => kind === raw.whileWaiting);
+  return whileWaiting ? { ok: true, step: { ...step, type, whileWaiting } } : { ok: false, code: "invalid_flow" };
 }
 
 function parseHangup(raw: Record<string, unknown>): { ok: true; step: FlowStep } | { ok: false; code: FlowError["code"] } {

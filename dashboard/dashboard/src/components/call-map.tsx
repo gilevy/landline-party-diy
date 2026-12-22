@@ -35,7 +35,7 @@ import { definitionForFork, forkName } from "@/port/flow-share";
 import { flowTextsCoverAll, readFlowTexts, withAgentPrompt, withFlowTexts, type CalendarSettings, type FlowMenu, type FlowQuestion, type FlowText, type MenuAction } from "@/port/flow-texts";
 import type { AlarmRow, FlowRevision, KitRow, PersonalAgentsResult } from "@/port/types";
 import { setUnsavedFlowChanges } from "@/port/unsaved-flow";
-import { AgentMessageFields, messageBlocked } from "./agent-message";
+import { AgentFields, agentBlocked } from "./agent-message";
 import { WhoGetsDialog } from "./who-gets";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
@@ -737,7 +737,7 @@ interface BlockProps {
   aiSettingsTo: string | null;
   /** The Talk to AI step's id, so the AI settings page can hand focus back to the Then block. */
   agentId: string | null;
-  /** The personal agents a menu key can take a message for, once read, and the phone this map is of. */
+  /** The personal agents a menu key can take a message for or connect to, once read, and the phone this map is of. */
   agents: PersonalAgentsResult | null;
   kitId: string;
   extra?: ReactNode;
@@ -791,7 +791,7 @@ function summary(ref: BlockRef, plan: CallPlan, agents: PersonalAgentsResult | n
     case "menu": {
       const menu = plan.menu!;
       const blocked = menu.keys.flatMap(({ key, action }) => {
-        const why = action.does === "message" && action.agentId ? messageBlocked(action, agents, kitId) : null;
+        const why = (action.does === "message" || action.does === "connect") && action.agentId ? agentBlocked(action, agents, kitId) : null;
         return why ? [`Key ${key}: ${why}`] : [];
       });
       return {
@@ -813,7 +813,7 @@ function keyDoes(action: MenuAction, agents: PersonalAgentsResult | null): strin
   if (action.does === "webhook") return action.address.trim() ? `webhook to ${hostOf(action.address)}` : "webhook";
   if (action.does === "say") return "says something";
   const name = agents?.ok ? agents.agents.find((agent) => agent.agentId === action.agentId)?.name : undefined;
-  return `message for ${name ?? "an agent"}${action.requirePin ? ", with the PIN" : ""}`;
+  return `${action.does === "connect" ? "connects to" : "message for"} ${name ?? "an agent"}${action.requirePin ? ", with the PIN" : ""}`;
 }
 
 function MapBlock({ refBlock: ref, plan, saved, selected, flash, editable, ids, aiSettingsTo, agentId, agents, kitId, extra, open, update, remove, moveSay, onFlashEnd }: BlockProps) {
@@ -1340,6 +1340,7 @@ function MenuEditor({
                 onChange={(event) => editKey(index, { action: NEW_ACTION[event.target.value as MenuAction["does"]] })}
               >
                 <option value="webhook">Send to a webhook</option>
+                <option value="connect">Connect to my agent</option>
                 <option value="message">Leave a message</option>
                 <option value="say">Say something</option>
               </select>
@@ -1360,8 +1361,8 @@ function MenuEditor({
                 onChange={(event) => editKey(index, { action: { ...action, address: event.target.value } })}
               />
             </>
-          ) : action.does === "message" ? (
-            <AgentMessageFields ids={`${ids}-agent-${index}`} value={action} agents={agents} kitId={kitId} onChange={(patch) => editKey(index, { action: { ...action, ...patch } })} />
+          ) : action.does === "message" || action.does === "connect" ? (
+            <AgentFields ids={`${ids}-agent-${index}`} value={action} agents={agents} kitId={kitId} onChange={(next) => editKey(index, { action: next })} />
           ) : (
             <>
               <Label htmlFor={`${ids}-say-${index}`}>Words</Label>

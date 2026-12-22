@@ -2571,6 +2571,7 @@ function endLive(host: DeviceHost): void {
   if (!live || live.room.over) return;
   live.room.end();
   live.notes.close();
+  live.hold.close();
   deferLog(host, () => markLive(host.env, live.callId, "ended_at"));
 }
 
@@ -3032,6 +3033,18 @@ async function openProviderBody(
     },
     heard: () => host.memory.downlink.length + host.memory.pendingDownlink.length === 0,
     callerQuiet: () => Date.now() - talk.callerLoudAt > CALLER_QUIET_MS,
+  });
+  talk?.live?.hold.start({
+    heard: () => host.memory.downlink.length + host.memory.pendingDownlink.length === 0,
+    callerQuietMs: () => Date.now() - talk.callerLoudAt,
+    play: (pcm) => {
+      const phone = currentDevice(host);
+      // Only into the window, as the Worker's own words are: never ahead of the voice, or in its way.
+      const room = host.memory.pendingDownlink.length === 0 && downlinkWindowHasRoom(host, pcm.byteLength) && host.memory.downlinkSeq < WIRE_SEQ_MAX_EXCLUSIVE;
+      if (!phone || !room || host.memory.agentTalk !== talk) return false;
+      sendDownlinkNow(host, phone, pcm);
+      return true;
+    },
   });
   host.memory.providerGeneration = generation;
   socket.addEventListener("message", (event) => {

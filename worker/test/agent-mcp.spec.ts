@@ -25,6 +25,7 @@ import { agentForBearer, asksForSecret, sweepAgentRecords, withinHours, withoutD
 import { leaveMessage } from "../backend/src/agents/messages";
 import { SPEECH_TAIL_MS } from "../backend/src/do/device-link";
 import { CANNOT_LEAVE, MESSAGE_QUIET_MS } from "../backend/src/agents/handset";
+import { Hold, TUNE_MS, tune } from "../backend/src/agents/hold";
 import { CANNOT_CONNECT, LIVE_TIMES, LiveRoom, STARTS_PER_HOUR, VoiceNotes } from "../backend/src/agents/live";
 import worker from "../backend/src/index";
 import { VoiceListener } from "../backend/src/speech/answer";
@@ -1514,7 +1515,7 @@ describe("a live call with a personal agent", () => {
     await setFlow([{ id: "say_hello", type: "play", text: "The phone's own words.", nextStepId: null }]);
   });
 
-  const connect = (agentId: string, requirePin = false) => ({ id: "get_it", type: "connect_agent", agentId, requirePin, nextStepId: "say_bye" });
+  const connect = (agentId: string, requirePin = false, whileWaiting = "chat") => ({ id: "get_it", type: "connect_agent", agentId, requirePin, whileWaiting, nextStepId: "say_bye" });
 
   /** An agent that can be started and may join calls, on a phone that shares what is said with it. */
   async function liveAgent(body: Record<string, unknown> = {}): Promise<{ agentId: string; token: string }> {
@@ -1705,6 +1706,26 @@ describe("a live call with a personal agent", () => {
     }
   });
 
+  it("plays a tune until the agent joins", async () => {
+    const { agentId, token } = await liveAgent();
+    await setFlow([connect(agentId, false, "music"), BYE]);
+    await pickUp();
+    const callId = await started();
+    await voiceReady();
+    await says(toolCall("ask_agent", { question: "Is it raining?" }), { serverContent: { turnComplete: true } });
+    const before = phone!.count("audio_out");
+    await waitFor(() => phone!.count("audio_out") > before + 10, "the tune");
+    // It is sent as it is heard, a moment ahead: one second of it is not sent at once.
+    const [from, at] = [phone!.count("audio_out"), Date.now()];
+    await delay(1_000);
+    expect(phone!.count("audio_out") - from).toBeLessThan((Date.now() - at) / 60 + 6);
+    expect((await tool(token, "join_call", { call_id: callId })).refused).toBeNull();
+    await told("Robin's helper has joined the call.");
+    const stopped = phone!.count("audio_out");
+    await delay(500);
+    expect(phone!.count("audio_out")).toBe(stopped);
+  });
+
   it("says when the time is up, and hangs up", async () => {
     const { agentId } = await liveAgent();
     await setFlow([connect(agentId), BYE]);
@@ -1782,6 +1803,53 @@ describe("what the voice is told on a live call", () => {
       expect(sent.map((item) => item.type)).toEqual(provider === "gemini" ? [undefined] : ["conversation.item.create", "response.create"]);
       notes.close();
     }
+  });
+
+  it("fills the wait with a tune that gives way to the caller, or with jokes", async () => {
+    let callerQuietMs = 5_000;
+    const played: Uint8Array[] = [];
+    const link = { heard: () => true, callerQuietMs: () => callerQuietMs, play: (pcm: Uint8Array) => played.push(pcm) > 0 };
+    const waitWith = (kind: "music" | "jokes") => {
+      const notes = new VoiceNotes();
+      const added = vi.spyOn(notes, "add");
+      const room = new LiveRoom("Robin's helper", (note) => notes.add(note));
+      room.ask("Is it raining?");
+      const hold = new Hold(kind, room, notes);
+      hold.start(link);
+      return { hold, room, added };
+    };
+    const music = waitWith("music");
+    await waitFor(() => played.length > 5, "the tune");
+    callerQuietMs = 0;
+    await delay(250);
+    const count = played.length;
+    await delay(400);
+    expect(played).toHaveLength(count);
+    // The last piece fades to nothing, so the tune does not end on a click.
+    const last = new Int16Array(played.at(-1)!.slice().buffer);
+    expect(Math.abs(last.at(-1)!)).toBeLessThan(50);
+    callerQuietMs = 5_000;
+    await waitFor(() => played.length > count, "the tune to go on");
+    music.room.join();
+    await delay(250);
+    const joined = played.length;
+    await delay(2_000);
+    expect(played).toHaveLength(joined);
+
+    const jokes = waitWith("jokes");
+    await waitFor(() => jokes.added.mock.calls.some(([note]) => note.includes("joke")), "a joke to be asked for");
+    jokes.hold.close();
+    expect(played).toHaveLength(joined);
+  });
+
+  it("makes a tune that is audible, never too loud, and joins up from piece to piece and round to the start", () => {
+    const whole = new Int16Array(tune(0, TUNE_MS).buffer);
+    const peak = whole.reduce((most, sample) => Math.max(most, Math.abs(sample)), 0);
+    expect(peak).toBeGreaterThan(2_000);
+    expect(peak).toBeLessThan(12_000);
+    expect(new Int16Array(tune(1_020, 60).buffer)).toEqual(whole.slice(1_020 * 24, 1_080 * 24));
+    const jumps = whole.reduce((most, sample, index) => Math.max(most, Math.abs(sample - (whole[index - 1] ?? whole.at(-1)!))), 0);
+    expect(jumps).toBeLessThan(2_500);
   });
 
   it("says when an agent is slow to join and slow to answer", async () => {

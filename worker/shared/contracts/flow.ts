@@ -240,6 +240,10 @@ export interface AgentMessageStep {
   nextStepId: string | null;
 }
 
+/** What the caller hears until the agent joins: a tune, jokes, or small talk from the phone's AI voice. */
+export const HOLD_KINDS = ["music", "jokes", "chat"] as const;
+export type HoldKind = (typeof HOLD_KINDS)[number];
+
 /**
  * Connect to my agent: the Worker starts that personal agent, and the phone's AI voice talks with the caller until it
  * joins, then passes questions and answers between them. The PIN works as it does for a message. The flow goes on to
@@ -251,6 +255,7 @@ export interface ConnectAgentStep {
   type: "connect_agent";
   agentId: string;
   requirePin: boolean;
+  whileWaiting: HoldKind;
   nextStepId: string | null;
 }
 

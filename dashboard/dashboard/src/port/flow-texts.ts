@@ -1,4 +1,4 @@
-import type { AgentMessageStep, BranchStep, CalendarStep, FlowStep, GatherStep, HangupStep, PlayStep, TextStep, WebhookStep } from "../../../shared/contracts/flow";
+import type { AgentMessageStep, ConnectAgentStep, BranchStep, CalendarStep, FlowStep, GatherStep, HangupStep, HoldKind, PlayStep, TextStep, WebhookStep } from "../../../shared/contracts/flow";
 
 /**
  * The steps around a flow's Talk to AI step, as the Worker's step runner runs them. Before it, from the entry:
@@ -38,7 +38,11 @@ export interface FlowQuestion {
 }
 
 /** What one key of a keypad menu does. The call then goes on the same way as with no key. */
-export type MenuAction = { does: "webhook"; address: string } | { does: "message"; agentId: string; requirePin: boolean } | { does: "say"; text: string };
+export type MenuAction =
+  | { does: "webhook"; address: string }
+  | { does: "message"; agentId: string; requirePin: boolean }
+  | { does: "connect"; agentId: string; requirePin: boolean; whileWaiting: HoldKind }
+  | { does: "say"; text: string };
 
 /** A keypad menu: the words that offer the keys, and what each key does. No key, or another one, just goes on. */
 export interface FlowMenu {
@@ -116,7 +120,7 @@ function chain<S extends AnyStep>(steps: S[], from: string | null, allow: Allow)
   return out;
 }
 
-type KeyStep = WebhookStep | AgentMessageStep | SayStep;
+type KeyStep = WebhookStep | AgentMessageStep | ConnectAgentStep | SayStep;
 
 interface Menu<S extends AnyStep> {
   gather: S & GatherStep;
@@ -136,7 +140,7 @@ function menuOf<S extends AnyStep>(steps: S[], gather: S & GatherStep): Menu<S> 
   const keys: Menu<S>["keys"] = [];
   for (const item of branch.cases) {
     const step = steps.find((candidate) => candidate.id === item.nextStepId);
-    if (!step || (step.type !== "webhook" && step.type !== "agent_message" && !isSay(step))) return null;
+    if (!step || (step.type !== "webhook" && step.type !== "agent_message" && step.type !== "connect_agent" && !isSay(step))) return null;
     if (step.nextStepId !== branch.defaultStepId || !/^[1-9]$/.test(item.equals)) return null;
     if (keys.some((known) => known.key === item.equals || known.step.id === step.id)) return null;
     keys.push({ key: item.equals, step: step as S & KeyStep });
@@ -210,6 +214,7 @@ function readMenu(menu: Menu<AnyStep>): FlowMenu {
   const action = (step: KeyStep): MenuAction => {
     if (step.type === "webhook") return { does: "webhook", address: step.address };
     if (step.type === "agent_message") return { does: "message", agentId: step.agentId, requirePin: step.requirePin };
+    if (step.type === "connect_agent") return { does: "connect", agentId: step.agentId, requirePin: step.requirePin, whileWaiting: step.whileWaiting };
     return { does: "say", text: step.text };
   };
   return {
@@ -221,6 +226,7 @@ function readMenu(menu: Menu<AnyStep>): FlowMenu {
 
 function keyStep(id: string, action: MenuAction, nextStepId: string): KeyStep {
   if (action.does === "webhook") return { id, type: "webhook", address: action.address, nextStepId };
+  if (action.does === "connect") return { id, type: "connect_agent", agentId: action.agentId, requirePin: action.requirePin, whileWaiting: action.whileWaiting, nextStepId };
   if (action.does === "message") return { id, type: "agent_message", agentId: action.agentId, requirePin: action.requirePin, nextStepId };
   return { id, type: "play", text: action.text, nextStepId };
 }
@@ -277,7 +283,7 @@ function gatherStep(id: string, question: FlowQuestion): GatherStep & { label?: 
   return label ? { ...step, label } : step;
 }
 
-type Lead = TextStep | SayStep | CalendarStep | WebhookStep | AgentMessageStep | BranchStep | (GatherStep & { label?: string });
+type Lead = TextStep | SayStep | CalendarStep | WebhookStep | AgentMessageStep | ConnectAgentStep | BranchStep | (GatherStep & { label?: string });
 
 /**
  * The same flow with what happens on a call replaced. The texts, words, question and webhooks that were there are
