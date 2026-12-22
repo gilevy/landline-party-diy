@@ -1,7 +1,7 @@
 import { CONTRACT_REVISION, CONTRACT_VERSION } from "../../../shared/contracts/version";
 import { randomHex } from "../http/passwords";
 import { householdTimeZone } from "../local-time";
-import { callView, cancelOpenCalls } from "./calls";
+import { callView, cancelOpenCalls, cancelPhoneCalls } from "./calls";
 import { AGENT_LIMITS, AGENT_SCOPES, PHONE_ACCESS, mintAgentToken, pauseAgent, scopesOf, wordsToSpeak, type PhoneAccess } from "./grants";
 import { addToInbox } from "./messages";
 
@@ -105,8 +105,10 @@ async function agentsRouteBody(request: Request, env: Env, pathname: string, dep
     }
     const saved = await savePhoneSetting(env, kitId, await deps.readBody(request, 1024), operatorId);
     if (!saved) return reply({ error: "invalid_phone_setting" }, 400);
+    const phoneSetting = (await listPhoneSettings(env, kitId))[0];
+    if (phoneSetting?.access !== "rings") await cancelPhoneCalls(env, kitId);
     await deps.note(env, "personal_agent_phone_saved");
-    return reply({ phone: (await listPhoneSettings(env, kitId))[0] });
+    return reply({ phone: phoneSetting });
   }
 
   if (!one?.[2] || !(await env.CONFIG_DB.prepare("SELECT 1 FROM personal_agent WHERE agent_id = ? AND revoked_at IS NULL").bind(agentId).first())) {

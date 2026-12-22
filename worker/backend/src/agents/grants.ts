@@ -186,18 +186,37 @@ export function wordsToSpeak(raw: string, max: number): string | null {
 
 /** Whether a question asks for a secret. A rough check on plain wording; the household is still told never to answer one. */
 export function asksForSecret(text: string): boolean {
-  return /\b(pins?|pin codes?|pass ?codes?|pass ?words?|cvv|cvc|(security|verification|access|door|alarm|gate) codes?|(social security|card|account) numbers?)\b/i.test(text);
+  return /\b(your (secret )?codes?|numbers? on (your|the) (\w+ )?card|pins?|pin codes?|pass ?codes?|pass ?words?|cvv|cvc|(security|verification|access|door|alarm|gate) codes?|(social security|card|account) numbers?)\b/i.test(text);
 }
 
-const SPOKEN_DIGIT = "(?:\\d|\\b(?:zero|oh|one|two|three|four|five|six|seven|eight|nine)\\b)";
-const DIGIT_RUN = new RegExp(`${SPOKEN_DIGIT}(?:[\\s,.\\-]*${SPOKEN_DIGIT}){3,}`, "gi");
+const TEENS = "ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen";
+const TENS = "twenty|thirty|forty|fourty|fifty|sixty|seventy|eighty|ninety";
+const UNITS = "one|two|three|four|five|six|seven|eight|nine";
+const NUMBER = new RegExp(`\\p{Nd}|\\b(?:(?:${TENS})[\\s-]*(?:${UNITS})|${TEENS}|${TENS}|${UNITS}|zero|oh)\\b`, "giu");
+/** What may stand between two numbers of one code: marks, and the small words people join them with. */
+const BETWEEN = /^(?:[^\p{L}\p{Nd}]|\b(?:and|then|next|after|that|dash|hyphen|slash|dot|point|space|comma|hundred|thousand|double|triple|uh|um)\b)*$/iu;
+const DIGITS_MAX = 3;
 
 /**
- * What a person said, before it is stored for an agent: any run of four or more digits, as figures or as words, is taken
- * out. A PIN has five. It costs years and phone numbers too, which is the safer mistake.
+ * What a person said, before it is stored for an agent: numbers that together have four or more digits, as figures or as
+ * words, are taken out ("48/213", "forty-eight, then two thirteen"). A PIN has five. It costs years and phone numbers
+ * too, which is the safer mistake. Best effort: digits said far apart, or in another language, get by.
  */
 export function withoutDigitRuns(text: string): string {
-  return text.replace(DIGIT_RUN, "[digits removed]");
+  const runs: { from: number; to: number; digits: number }[] = [];
+  for (const match of text.matchAll(NUMBER)) {
+    const from = match.index;
+    const to = from + match[0].length;
+    const digits = new RegExp(`^(?:${TEENS}|${TENS})`, "i").test(match[0]) ? 2 : 1;
+    const run = runs.at(-1);
+    if (run && BETWEEN.test(text.slice(run.to, from))) {
+      run.to = to;
+      run.digits += digits;
+    } else runs.push({ from, to, digits });
+  }
+  let out = text;
+  for (const run of runs.reverse()) if (run.digits > DIGITS_MAX) out = `${out.slice(0, run.from)}[digits removed]${out.slice(run.to)}`;
+  return out;
 }
 
 /** Deletes what has passed its time. One batch, from the per-minute cron once an hour. */

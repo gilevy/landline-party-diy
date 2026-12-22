@@ -1,5 +1,6 @@
 import { randomHex } from "../http/passwords";
 import { ANSWER_TEXT_MAX, tidyTranscript } from "../speech/answer";
+import { ttsConfigured } from "../speech/tts";
 import { AGENT_ACTIVE, agentPhones, claimRequest, earlierResult, refused, releaseRequest, withoutDigitRuns, wordsToSpeak, type PersonalAgent, type Refused } from "./grants";
 
 /**
@@ -34,6 +35,7 @@ export async function leaveMessage(
   if (!(await agentPhones(env, agent, now)).some((phone) => phone.kitId === input.phone)) {
     return refused("phone_not_available", "This agent cannot reach that phone. Use an id from list_phones.");
   }
+  if (!ttsConfigured(env)) return refused("not_configured", "This household's phones cannot speak: the owner has not set up speech.");
   const messageId = `msg_${randomHex(16)}`;
   await env.CONFIG_DB.batch([
     claimRequest(env, agent.agentId, input.requestId, messageId, now),
@@ -136,7 +138,7 @@ export async function waitingMessages(env: Env, kitId: string): Promise<WaitingM
   }
 }
 
-/** The phone has played these to the end. One cut short by a hang-up is not here, and plays again. */
-export async function messagesPlayed(env: Env, messageIds: readonly string[]): Promise<void> {
-  await env.CONFIG_DB.batch(messageIds.map((id) => env.CONFIG_DB.prepare("DELETE FROM agent_message WHERE message_id = ?").bind(id)));
+/** The phone has played this one to the end. One that was cut short stays, and plays again. */
+export async function messagePlayed(env: Env, messageId: string): Promise<void> {
+  await env.CONFIG_DB.prepare("DELETE FROM agent_message WHERE message_id = ?").bind(messageId).run();
 }
