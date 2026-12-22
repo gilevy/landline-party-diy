@@ -5,7 +5,7 @@
 //   node scripts/manage-agents.mjs list
 //   node scripts/manage-agents.mjs phone <kit_id> rings [--from 09:00] [--to 20:00] [--share]     (or: messages, off)
 //   node scripts/manage-agents.mjs add "Robin's helper" --phones kit_a,kit_b [--can messages,ring] [--share] [--days 90]
-//   node scripts/manage-agents.mjs show | pause | resume | revoke <agent_id>
+//   node scripts/manage-agents.mjs show | pause | resume | renew | revoke <agent_id>
 //
 // `add` prints the agent's token once, and nothing can show it again: the Worker keeps only its hash. Anyone who has it
 // can ring the phones it names, so treat it like a password. Set the operator's password from a password manager or an
@@ -13,7 +13,7 @@
 import { parseArgs } from "node:util";
 import { agentRequest } from "./operator-client.mjs";
 
-const USAGE = 'usage: node scripts/manage-agents.mjs list | phone <kit_id> <rings|messages|off> | add <name> --phones <kit_id,...> | show|pause|resume|revoke <agent_id>\n';
+const USAGE = 'usage: node scripts/manage-agents.mjs list | phone <kit_id> <rings|messages|off> | add <name> --phones <kit_id,...> | show|pause|resume|renew|revoke <agent_id>\n';
 
 const HINTS = {
   sign_in_refused: "check OPERATOR_USERNAME and OPERATOR_PASSWORD, and that OPERATOR_ORIGIN matches the Worker's",
@@ -87,6 +87,8 @@ if (command === "list") {
   agentLine(agent);
   for (const item of calls) line("call", item.placed_at, item.phone, item.status, item.end_reason ?? "", item.reason, item.question || item.brief);
   for (const item of messages) line("message", item.createdAt, item.kitId, `to ${item.to}`, item.text);
+} else if (command === "renew" && subject) {
+  agentLine((await call(`/${encodeURIComponent(subject)}/renew`, { ...(values.days ? { expiresInDays: Number(values.days) } : {}) })).agent);
 } else if (["pause", "resume", "revoke"].includes(command) && subject) {
   agentLine((await call(`/${encodeURIComponent(subject)}/${command}`, {})).agent);
 } else usage();
