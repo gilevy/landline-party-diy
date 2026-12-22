@@ -115,30 +115,40 @@ export async function addToInbox(env: Env, agentId: string, kitId: string, raw: 
 }
 
 export interface WaitingMessage {
-  messageId: string;
+  /** The message, or the agent whose access has expired, when these words only say so. */
+  id: string;
   /** Spoken in order: the Worker's own words naming the agent, then the agent's. */
-  words: [string, string];
+  words: string[];
 }
 
-/** What to speak at this pick-up. Never throws: a call goes on without its messages. */
-export async function waitingMessages(env: Env, kitId: string): Promise<WaitingMessage[]> {
-  try {
-    const rows = await env.CONFIG_DB.prepare(
-      `SELECT m.message_id, m.body, a.name FROM agent_message m
+/**
+ * What to speak at this pick-up. The messages of an agent whose access has expired stay where they are, in case the owner
+ * renews it, and the person is told so once. Never throws: a call goes on without its messages.
+ */
+export async function waitingMessages(env: Env, kitId: string, now = Date.now()): Promise<WaitingMessage[]> {
+  const from = `FROM agent_message m
        JOIN personal_agent a ON a.agent_id = m.agent_id AND a.revoked_at IS NULL AND a.paused_at IS NULL
        JOIN personal_agent_phone p ON p.agent_id = m.agent_id AND p.kit_id = m.kit_id
        JOIN agent_phone_setting s ON s.kit_id = m.kit_id AND s.access <> 'off'
-       WHERE m.kit_id = ? AND m.direction = 'to_household' ORDER BY m.seq LIMIT ?`,
-    )
-      .bind(kitId, MESSAGES_PER_PICKUP)
-      .all<{ message_id: string; body: string; name: string }>();
-    return rows.results.map((row) => ({ messageId: row.message_id, words: [`You have a message from ${row.name}, an AI.`, row.body] }));
+       WHERE m.kit_id = ?1 AND m.direction = 'to_household'`;
+  try {
+    const [waiting, expired] = await env.CONFIG_DB.batch<{ id: string; name: string; body: string }>([
+      env.CONFIG_DB.prepare(`SELECT m.message_id AS id, a.name, m.body ${from} AND a.expires_at > ?2 ORDER BY m.seq LIMIT ?3`).bind(kitId, now, MESSAGES_PER_PICKUP),
+      env.CONFIG_DB.prepare(`SELECT DISTINCT a.agent_id AS id, a.name, '' AS body ${from} AND a.expires_at <= ?2 AND p.expiry_told_at IS NULL ORDER BY a.name LIMIT ?3`).bind(kitId, now, MESSAGES_PER_PICKUP),
+    ]);
+    return [
+      ...(waiting?.results ?? []).map((row) => ({ id: row.id, words: [`You have a message from ${row.name}, an AI.`, row.body] })),
+      ...(expired?.results ?? []).map((row) => ({ id: row.id, words: [`Messages from ${row.name}, an AI, were not played, because its access has expired.`] })),
+    ];
   } catch {
     return [];
   }
 }
 
-/** The phone has played this one to the end. One that was cut short stays, and plays again. */
-export async function messagePlayed(env: Env, messageId: string): Promise<void> {
-  await env.CONFIG_DB.prepare("DELETE FROM agent_message WHERE message_id = ?").bind(messageId).run();
+/** The phone has played these words to the end. A message that was cut short stays, and plays again. */
+export async function messagePlayed(env: Env, kitId: string, id: string): Promise<void> {
+  await env.CONFIG_DB.batch([
+    env.CONFIG_DB.prepare("DELETE FROM agent_message WHERE message_id = ?").bind(id),
+    env.CONFIG_DB.prepare("UPDATE personal_agent_phone SET expiry_told_at = ? WHERE agent_id = ? AND kit_id = ?").bind(Date.now(), id, kitId),
+  ]);
 }

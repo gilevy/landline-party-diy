@@ -17,7 +17,7 @@ node scripts/manage-agents.mjs phone kit_kitchen rings               # rings, me
 node scripts/manage-agents.mjs add "Robin's helper" --phones kit_kitchen
 ```
 
-`add` prints a token that starts with `llp_agent_`. It is shown once and lasts 90 days (`--days` changes that). The Worker keeps only its hash. Whoever holds it can ring those phones, so treat it like a password. The name is what people hear when the phone rings.
+`add` prints a token that starts with `llp_agent_`. It is shown once and lasts 90 days (`--days` changes that). `renew <agent_id>` makes the same token last another 90 days. The Worker keeps only its hash. Whoever holds it can ring those phones, so treat it like a password. The name is what people hear when the phone rings.
 
 Then give the token to the agent. With Claude Code:
 
@@ -68,6 +68,7 @@ Saying "stop calling" or dialing `*9` ends the call and pauses that agent everyw
 - **Hours.** A phone rings for agents from 09:00 to 20:00 household time, or your own `--from` and `--to`. **Household time is UTC until you set a time zone** (any phone's Alarms tab). Messages are not limited by hours.
 - **Rings.** 3 an hour and 10 a day for each phone, and the same for each agent. Every ring counts, answered or not. The API can change both numbers (`backend/src/agents/routes.ts`).
 - **Messages.** 5 waiting for a phone from one agent, 3 played at one pick-up. A message plays again if someone speaks over it, because the phone drops sound while they do. A phone whose own flow cannot run (Talk to AI with AI off, for example) plays its messages and hangs up.
+- **When messages play.** Only when someone picks up on their own. On an answered alarm or ring they wait for the next pick-up. If the agent's access has expired they do not play either: the phone says so once, and keeps them in case you renew the agent.
 - **Reach.** Only the phones you name. An agent cannot dial a number, reach emergency services, or use Computer Companion.
 
 ## What the agent learns

@@ -13,6 +13,7 @@ import { addToInbox } from "./messages";
  *   POST /v0/agents                       { name, kitIds, scopes, shareAnswers?, expiresInDays?, ringsPerHour?, ringsPerDay? }
  *   GET  /v0/agents/:id                   one agent, its calls (the ring log) and its messages
  *   POST /v0/agents/:id/pause | /resume | /revoke
+ *   POST /v0/agents/:id/renew             { expiresInDays? }: the same token works for that long from now
  *   POST /v0/agents/:id/messages          { kitId, text }: a household message for the agent to read
  *   POST /v0/agents/phones/:kitId         { access, from?, to?, ringsPerHour?, ringsPerDay?, shareAnswers? }
  */
@@ -72,7 +73,7 @@ export async function agentsRoute(request: Request, env: Env, pathname: string, 
 
 async function agentsRouteBody(request: Request, env: Env, pathname: string, deps: AgentRouteDeps, operatorId: string): Promise<Response> {
   const reply = (body: Record<string, unknown>, status = 200) => deps.json(envelope(body), status);
-  const one = /^\/v0\/agents\/(agt_[0-9a-f]{16})(\/pause|\/resume|\/revoke|\/messages)?$/.exec(pathname);
+  const one = /^\/v0\/agents\/(agt_[0-9a-f]{16})(\/pause|\/resume|\/revoke|\/renew|\/messages)?$/.exec(pathname);
   const agentId = one?.[1] ?? "";
   if (request.method === "GET") {
     if (pathname === "/v0/agents") {
@@ -122,7 +123,15 @@ async function agentsRouteBody(request: Request, env: Env, pathname: string, dep
     const messageId = allowed && typeof body?.text === "string" ? await addToInbox(env, agentId, String(body.kitId), body.text) : null;
     return messageId ? reply({ messageId }, 201) : reply({ error: "invalid_message" }, 400);
   }
-  if (one[2] === "/resume") {
+  if (one[2] === "/renew") {
+    const days = within(record(await deps.readBody(request, 1024))?.expiresInDays, AGENT_LIMITS.tokenDays);
+    if (days === null) return reply({ error: "invalid_agent" }, 400);
+    await env.CONFIG_DB.batch([
+      env.CONFIG_DB.prepare("UPDATE personal_agent SET expires_at = ? WHERE agent_id = ? AND revoked_at IS NULL").bind(Date.now() + days * DAY_MS, agentId),
+      env.CONFIG_DB.prepare("UPDATE personal_agent_phone SET expiry_told_at = NULL WHERE agent_id = ?").bind(agentId),
+    ]);
+    await deps.note(env, "personal_agent_renewed");
+  } else if (one[2] === "/resume") {
     await env.CONFIG_DB.prepare("UPDATE personal_agent SET paused_at = NULL WHERE agent_id = ? AND revoked_at IS NULL").bind(agentId).run();
     await deps.note(env, "personal_agent_resumed");
   } else if (one[2] === "/pause") {

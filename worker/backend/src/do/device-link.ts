@@ -336,7 +336,7 @@ export interface SpeechPlan {
 }
 
 interface MessageAudio {
-  messageId: string;
+  id: string;
   frames: Uint8Array[];
 }
 
@@ -431,7 +431,7 @@ async function speakMessages(env: Env, kitId: string): Promise<MessageAudio[]> {
   waiting.forEach((message, index) => {
     const parts = (made[index] ?? []).flatMap((part) => (part.ok ? [part.audio] : []));
     if (parts.length !== message.words.length) return;
-    out.push({ messageId: message.messageId, frames: parts.flatMap((audio) => splitEven(new Uint8Array(audio))) });
+    out.push({ id: message.id, frames: parts.flatMap((audio) => splitEven(new Uint8Array(audio))) });
   });
   return out;
 }
@@ -1814,12 +1814,14 @@ async function finishPendingBind(host: DeviceHost, kitId: string): Promise<void>
   const before = host.gate(kitId);
   const alarm = before.ok ? before.state.pendingAttempt?.alarm : undefined;
   const agentCallId = before.ok ? before.state.pendingAttempt?.agentCall?.callId : undefined;
+  const answeredRing = host.memory.inbound;
   // A personal agent's call runs in place of the phone's flow. One that is over already says so and hangs up: whoever
   // picked up was answering a ring, and did not ask for the phone's own flow.
   const agentCall = agentCallId ? await answerCall(host.env, agentCallId, kitId).catch(() => null) : null;
   if (agentCallId && !agentCall) closeAgentCall(host, { callId: agentCallId }, "ended", "failed");
-  // Personal agents' messages come before the phone's own words, but not on a call that one of them placed.
-  const messages = agentCallId ? [] : await speakMessages(host.env, kitId);
+  // Personal agents' messages come before the phone's own words, and only when someone picks up on their own: whoever
+  // answers an alarm, or a ring of any kind, is answering that, and the messages wait.
+  const messages = agentCallId || alarm || answeredRing ? [] : await speakMessages(host.env, kitId);
   let loaded = agentCall ? agentAssignment(agentCall) : agentCallId ? wordsOnly("Personal agent", [CALL_OVER]) : await loadAssignment(host.env, kitId, alarm?.alarmId);
   // A phone whose own flow cannot run still plays the messages that wait on it, and hangs up.
   if (messages.length > 0 && !(await canRun(host.env, loaded))) loaded = wordsOnly("Messages", []);
@@ -2136,7 +2138,7 @@ function feedSpeech(host: DeviceHost, kitId: string, ws: WebSocket): void {
  * A personal agent's message has just played: takes it off its queue and sets up the next words, or false when there are
  * none. One the caller spoke over is played once more, and if they speak over that too, it waits for the next pick-up.
  */
-function nextAfterMessage(host: DeviceHost, plan: SpeechPlan): boolean {
+function nextAfterMessage(host: DeviceHost, kitId: string, plan: SpeechPlan): boolean {
   const message = plan.messages[0];
   if (!message) return false;
   const cut = plan.spokenOver.heard();
@@ -2148,7 +2150,7 @@ function nextAfterMessage(host: DeviceHost, plan: SpeechPlan): boolean {
   }
   plan.repeated = false;
   plan.messages.shift();
-  if (!cut) deferLog(host, () => messagePlayed(host.env, message.messageId));
+  if (!cut) deferLog(host, () => messagePlayed(host.env, kitId, message.id));
   plan.frames = plan.messages[0] ? [...plan.messages[0].frames] : plan.rest;
   return plan.frames.length > 0;
 }
@@ -2159,7 +2161,7 @@ async function finishSpeech(host: DeviceHost, kitId: string, state: KitMachineSt
   const plan = host.memory.speech;
   if (!session || state.speech?.generation !== session.generation) return;
   const device = currentDevice(host);
-  if (plan && plan.generation === session.generation && device && nextAfterMessage(host, plan)) {
+  if (plan && plan.generation === session.generation && device && nextAfterMessage(host, kitId, plan)) {
     state.speech = { generation: session.generation, then: state.speech.then };
     host.write(kitId, state);
     feedSpeech(host, kitId, device);

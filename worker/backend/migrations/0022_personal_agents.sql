@@ -21,10 +21,12 @@ CREATE TABLE personal_agent (
   revoked_at INTEGER
 );
 
--- The phones a grant names. A phone must also be opened to agents in `agent_phone_setting`.
+-- The phones a grant names. A phone must also be opened to agents in `agent_phone_setting`. `expiry_told_at` is when
+-- someone on this phone heard that the agent's access has expired, so they hear it once. Renewing the agent clears it.
 CREATE TABLE personal_agent_phone (
   agent_id TEXT NOT NULL,
   kit_id TEXT NOT NULL,
+  expiry_told_at INTEGER,
   PRIMARY KEY (agent_id, kit_id)
 );
 
