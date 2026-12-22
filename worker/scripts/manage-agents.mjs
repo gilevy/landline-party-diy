@@ -19,7 +19,7 @@ const HINTS = {
   sign_in_refused: "check OPERATOR_USERNAME and OPERATOR_PASSWORD, and that OPERATOR_ORIGIN matches the Worker's",
   refused: "the Worker refused the session or origin: check OPERATOR_ORIGIN",
   not_found: "no such agent or phone, or this Worker is older and has no agent routes",
-  not_migrated: "apply migration 0022 first",
+  not_migrated: "apply migrations 0022 and 0023 first",
   limit_reached: "revoke an agent first",
   invalid_agent: "a name of up to 40 characters, --can from messages,ring, and --days from 1 to 365",
   invalid_phone_setting: "rings, messages or off, with times as HH:MM",
@@ -85,7 +85,7 @@ if (command === "list") {
 } else if (command === "show" && subject) {
   const { agent, calls, messages } = await call(`/${encodeURIComponent(subject)}`);
   agentLine(agent);
-  for (const item of calls) line("call", item.placed_at, item.phone, item.status, item.end_reason ?? "", item.reason, item.question);
+  for (const item of calls) line("call", item.placed_at, item.phone, item.status, item.end_reason ?? "", item.reason, item.question || item.brief);
   for (const item of messages) line("message", item.createdAt, item.kitId, `to ${item.to}`, item.text);
 } else if (command === "renew" && subject) {
   agentLine((await call(`/${encodeURIComponent(subject)}/renew`, { ...(values.days ? { expiresInDays: Number(values.days) } : {}) })).agent);

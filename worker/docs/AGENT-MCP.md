@@ -1,12 +1,12 @@
 # Let a personal agent reach your phones
 
-Your Worker has an MCP server at `https://<your-worker>/mcp`. An assistant you already use (Claude Code, for example) can connect to it to leave a spoken message on a phone, or to ring one, ask a single question and read the answer.
+Your Worker has an MCP server at `https://<your-worker>/mcp`. An assistant you already use (Claude Code, for example) can connect to it to leave a spoken message on a phone, or to ring one, either to ask a single question or to have the phone's AI voice hold a short conversation, and read the answers.
 
 This has been tested with a simulated phone only, never on a real one. In particular, nobody has checked yet that a real handset's `1` or `*9` gets through the phone's echo canceller, so every prompt also takes a spoken answer.
 
 ## Set it up
 
-You need migration `0022` applied, and speech set up on the Worker (the `AI` and `TTS_CACHE` bindings, as for Say a message). `wrangler.test.jsonc` must send `/mcp` to the Worker: `assets.run_worker_first` includes it, and `npm run predeploy:check` looks for it.
+You need migrations `0022` and `0023` applied, and speech set up on the Worker (the `AI` and `TTS_CACHE` bindings, as for Say a message). `wrangler.test.jsonc` must send `/mcp` to the Worker: `assets.run_worker_first` includes it, and `npm run predeploy:check` looks for it.
 
 Every phone starts closed to agents, and a new agent starts with no phones. You open both. In `worker/`:
 
@@ -35,6 +35,7 @@ Any MCP client that can send a bearer header over Streamable HTTP should work th
 | `leave_message` | Queues words that play at the next pick-up, before the phone's own flow | `messages` |
 | `get_messages`, `reply_to_message` | Reads messages for the agent, and queues a reply | `messages` |
 | `ask_household` | Rings one phone and asks one question. Returns a `call_id` at once | `ring` |
+| `ring_phone` | Rings one phone and has its AI voice talk from a brief, for up to 10 minutes | `ring` |
 | `get_call`, `cancel_call` | The call's status and answer; stops the ring or the call | `ring` |
 
 An agent gets both permissions unless you pass `--can messages` or `--can ring`. Tools that ring or queue take a `request_id`, and the same id within 24 hours returns the first result instead of ringing again.
@@ -63,6 +64,17 @@ The Worker says who is calling and that it is an AI; the agent cannot change tho
 
 Saying "stop calling" or dialing `*9` ends the call and pauses that agent everywhere until you run `manage-agents.mjs resume <agent_id>`, even if the person hangs up right after saying it. Only the English words are recognized.
 
+## Conversations
+
+With `ring_phone` the agent sends a reason, a brief of up to 2,000 characters, up to 5 questions and a time limit (5 minutes unless it says otherwise). The phone rings and is announced in the same way. After a yes, the AI voice from the phone's own Talk to AI step takes over and talks from the brief. The phone's AI switch must be on, and that voice needs its key.
+
+- **The agent is not on the line.** The voice knows only what the brief says.
+- **What comes back.** When answers are shared, the voice saves an answer to each question and any notes, and `get_call` returns them as they come in. They are what the AI understood, so they can be wrong. The conversation is not recorded, and no transcript is kept.
+- **When answers are not shared**, the agent may not send questions, and the voice has no way to pass anything on. The agent learns only how the call ended.
+- **Stopping it.** "Stop calling" and `*9` work here too. The Worker listens for them itself, using the voice provider's text of what the caller says, so the brief cannot switch that off.
+- **What the voice is told.** The brief is marked as the agent's words, under rules that it is an AI and must never ask for a PIN, password, code or payment details. Those rules are instructions to a model, not a guarantee.
+- **Where the sound goes.** To the voice's provider (Gemini, OpenAI or xAI), as on any Talk to AI call, and it costs the same.
+
 ## Limits
 
 - **Hours.** A phone rings for agents from 09:00 to 20:00 household time, or your own `--from` and `--to`. **Household time is UTC until you set a time zone** (any phone's Alarms tab). Messages are not limited by hours.
@@ -83,6 +95,5 @@ Calls and unread messages are deleted after 30 days, and messages 7 days after t
 
 - Signing in with OAuth. A pasted token is the only way to connect.
 - A page for this in the dashboard. The script above and `/v0/agents` are the only controls.
-- Longer conversations: a call asks one question, with no AI voice.
 - An agent staying on the line during a call, or ringing back when a reply arrives.
 - Waking an agent when a message arrives.

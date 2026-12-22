@@ -14,13 +14,16 @@ import {
   releaseRequest,
   withoutDigitRuns,
   wordsToSpeak,
+  type AgentPhone,
   type PersonalAgent,
   type Refused,
 } from "./grants";
+import { MINUTES, briefText, phoneVoice } from "./conversation";
 
 /**
- * A personal agent's call: it rings one phone, says who is calling in the Worker's own fixed words, waits for the person
- * to accept, asks one question and hangs up. The Worker runs all of it, with no AI voice and no computer actions.
+ * A personal agent's call: it rings one phone, says who is calling in the Worker's own fixed words and waits for the
+ * person to accept. Then it asks one question and hangs up, with no AI voice, or the phone's AI voice talks from the
+ * agent's brief (`conversation.ts`). Neither has computer actions.
  *
  * This file holds the call's record, its words and how an answer is read. `do/device-link.ts` rings the phone and runs
  * the call, as it does for an alarm.
@@ -35,12 +38,12 @@ const ACCEPT_WAIT_MS = 12_000;
 const ANSWER_WAIT_MS = 20_000;
 /** An open record older than these was lost (the Worker restarted mid-call), and is shown as over. */
 const RING_LOST_MS = RING_TIMEOUT_MS + 15_000;
-const CALL_LOST_MS = 10 * 60_000;
+const CALL_LOST_MS = 15 * 60_000;
 const HOUR_MS = 3_600_000;
 
 export type CallStatus = "ringing" | "answered" | "no_answer" | "busy" | "offline" | "declined" | "ended";
 /** Why a call that rang is over. `hung_up`: the person put the phone down. `stopped`: they said "stop calling". */
-export type CallEnd = "completed" | "no_answer_given" | "hung_up" | "stopped" | "cancelled" | "failed";
+export type CallEnd = "completed" | "no_answer_given" | "hung_up" | "stopped" | "time_limit" | "cancelled" | "failed";
 
 interface CallRow {
   call_id: string;
@@ -57,6 +60,18 @@ interface CallRow {
   placed_at: number;
   answered_at: number | null;
   ended_at: number | null;
+  /** Set on a conversation (migration 0023). */
+  brief?: string | null;
+  questions_json?: string | null;
+  max_minutes?: number | null;
+  answers_json?: string | null;
+  notes_json?: string | null;
+}
+
+/** What the voice understood: an answer for each question, null until there is one, and anything else to pass on. */
+export interface CallNotes {
+  answers: (string | null)[];
+  notes: string[];
 }
 
 export interface CallView {
@@ -73,6 +88,10 @@ export interface CallView {
   household_speech: string | null;
   /** They answered aloud, and the owner does not share spoken answers with this agent. */
   spoken_answer_withheld: boolean;
+  /** A conversation's questions and what the phone's AI understood the answers to be. Empty for one question. */
+  answers: { question: string; household_speech: string | null }[];
+  /** Anything else the person wanted passed on, as the phone's AI understood it. */
+  notes: string[];
 }
 
 /** The call an answered ring turns into. Kept in memory for the call; the kit's stored state holds only its id. */
@@ -84,6 +103,8 @@ export interface AgentCallPlan {
   question: string;
   choices: string[];
   sharesAnswers: boolean;
+  /** Set when the phone's AI voice holds the call, instead of the Worker asking one question. */
+  talk: { brief: string; questions: string[]; maxMinutes: number } | null;
   stage: "accept" | "question";
   /** The reply to "press 1 or say yes" was unclear, so it was asked again. Once is enough. */
   askedAgain: boolean;
@@ -120,23 +141,67 @@ export async function askHousehold(
   if ([question, reason, ...choices].some((text) => asksForSecret(text ?? ""))) {
     return refused("asks_for_secret", "Calls may not ask for a PIN, password, code or account number. Ask something else.");
   }
-  const phone = (await agentPhones(env, agent, now)).find((item) => item.kitId === input.phone);
-  if (!phone) return refused("phone_not_available", "This agent cannot reach that phone. Use an id from list_phones.");
-  if (phone.access !== "rings") return refused("rings_off", "That phone takes messages from agents, not calls. Use leave_message.");
-  if (!phone.inHours) return refused("outside_allowed_hours", "The owner does not allow calls to that phone at this hour. Use leave_message, or try later.");
+  const phone = await phoneToRing(env, agent, input.phone, now);
+  if ("error" in phone) return phone;
   if (!phone.sharesAnswers && choices.length === 0) {
     return refused("choices_required", "Spoken answers from that phone are not shared with this agent, so give choices that can be answered with a key.");
   }
-  if (!ttsConfigured(env)) return refused("not_configured", "This household's phones cannot speak: the owner has not set up speech.");
+  return placeCall(env, agent, phone, input.requestId, { reason: reason ?? "", question: question ?? "", choices: choices.map((choice) => choice ?? ""), talk: null }, now);
+}
 
+export async function ringPhone(
+  env: Env,
+  agent: PersonalAgent,
+  input: { phone: string; reason: string; brief: string; questions?: string[]; maxMinutes?: number; requestId: string },
+  now = Date.now(),
+): Promise<{ ok: true; call: CallView } | Refused> {
+  const earlier = await earlierResult(env, agent.agentId, input.requestId, now);
+  if (earlier) return madeCall(env, agent, earlier);
+  const reason = wordsToSpeak(input.reason, REASON_MAX);
+  const brief = briefText(input.brief);
+  const questions = (input.questions ?? []).flatMap((question) => wordsToSpeak(question, QUESTION_MAX) ?? []);
+  if (reason === null || brief === null || questions.length !== (input.questions ?? []).length) {
+    return refused("invalid_text", "The reason and questions must be plain words within their length limits, with no links, and the brief plain text.");
+  }
+  if ([reason, brief, ...questions].some(asksForSecret)) {
+    return refused("asks_for_secret", "Calls may not ask for a PIN, password, code or account number, and a brief may not mention one.");
+  }
+  const phone = await phoneToRing(env, agent, input.phone, now);
+  if ("error" in phone) return phone;
+  if (!phone.sharesAnswers && questions.length > 0) {
+    return refused("answers_not_shared", "Spoken answers from that phone are not shared with this agent. Leave the questions out, or use ask_household with choices.");
+  }
+  if (!(await phoneVoice(env, phone.kitId))) return refused("no_ai_voice", "That phone has no AI voice to talk with: its AI is off or not set up. Use ask_household or leave_message.");
+  return placeCall(env, agent, phone, input.requestId, { reason, question: "", choices: [], talk: { brief, questions, maxMinutes: input.maxMinutes ?? MINUTES.default } }, now);
+}
+
+/** The phone, when this agent may ring it now. */
+async function phoneToRing(env: Env, agent: PersonalAgent, kitId: string, now: number): Promise<AgentPhone | Refused> {
+  const phone = (await agentPhones(env, agent, now)).find((item) => item.kitId === kitId);
+  if (!phone) return refused("phone_not_available", "This agent cannot reach that phone. Use an id from list_phones.");
+  if (phone.access !== "rings") return refused("rings_off", "That phone takes messages from agents, not calls. Use leave_message.");
+  if (!phone.inHours) return refused("outside_allowed_hours", "The owner does not allow calls to that phone at this hour. Use leave_message, or try later.");
+  if (!ttsConfigured(env)) return refused("not_configured", "This household's phones cannot speak: the owner has not set up speech.");
+  return phone;
+}
+
+/** Records the call, if every budget has room for it, and rings. */
+async function placeCall(
+  env: Env,
+  agent: PersonalAgent,
+  phone: AgentPhone,
+  requestId: string,
+  call: Pick<AgentCallPlan, "reason" | "question" | "choices" | "talk">,
+  now: number,
+): Promise<{ ok: true; call: CallView } | Refused> {
   const callId = `acall_${randomHex(16)}`;
   await env.CONFIG_DB.batch([
-    claimRequest(env, agent.agentId, input.requestId, callId, now),
+    claimRequest(env, agent.agentId, requestId, callId, now),
     // One statement checks every budget and takes the place, so calls at once cannot share the last one. A phone that
     // was busy or offline did not ring, and is not counted.
     env.CONFIG_DB.prepare(
-      `INSERT INTO agent_call (call_id, agent_id, kit_id, reason, question, choices_json, status, placed_at)
-       SELECT ?2, ?1, ?3, ?4, ?5, ?6, 'ringing', ?7
+      `INSERT INTO agent_call (call_id, agent_id, kit_id, reason, question, choices_json, status, placed_at, brief, questions_json, max_minutes)
+       SELECT ?2, ?1, ?3, ?4, ?5, ?6, 'ringing', ?7, ?14, ?15, ?16
        WHERE EXISTS (SELECT 1 FROM agent_request WHERE result_id = ?2) AND ${AGENT_ACTIVE}
          AND (SELECT COUNT(*) FROM agent_call WHERE kit_id = ?3 AND placed_at > ?8 AND status NOT IN ('busy', 'offline')) < ?10
          AND (SELECT COUNT(*) FROM agent_call WHERE kit_id = ?3 AND placed_at > ?9 AND status NOT IN ('busy', 'offline')) < ?11
@@ -146,9 +211,9 @@ export async function askHousehold(
       agent.agentId,
       callId,
       phone.kitId,
-      reason,
-      question,
-      JSON.stringify(choices),
+      call.reason,
+      call.question,
+      JSON.stringify(call.choices),
       now,
       now - HOUR_MS,
       now - 24 * HOUR_MS,
@@ -156,10 +221,13 @@ export async function askHousehold(
       phone.ringsPerDay,
       agent.ringsPerHour,
       agent.ringsPerDay,
+      call.talk?.brief ?? null,
+      call.talk ? JSON.stringify(call.talk.questions) : null,
+      call.talk?.maxMinutes ?? null,
     ),
     releaseRequest(env, "agent_call", callId),
   ]);
-  const made = await earlierResult(env, agent.agentId, input.requestId, now);
+  const made = await earlierResult(env, agent.agentId, requestId, now);
   if (!made) return refused("ring_budget_used", "The owner's limit on calls has been reached for now. Use leave_message, or try later.");
   if (made === callId) {
     const outcome = await ringForAgent(env, phone.kitId, callId);
@@ -203,15 +271,18 @@ export function callView(row: CallRow, now = Date.now()): CallView {
     placed_at: new Date(row.placed_at).toISOString(),
     answered_at: iso(row.answered_at),
     ended_at: iso(row.ended_at),
-    answer: row.answer_key === null ? null : { key: row.answer_key, choice: choicesOf(row.choices_json)[Number(row.answer_key) - 1] ?? null },
+    answer: row.answer_key === null ? null : { key: row.answer_key, choice: textsOf(row.choices_json)[Number(row.answer_key) - 1] ?? null },
     household_speech: row.answer_text,
     spoken_answer_withheld: row.answer_withheld === 1,
+    answers: textsOf(row.questions_json).map((question, index) => ({ question, household_speech: textsOf(row.answers_json)[index] || null })),
+    notes: textsOf(row.notes_json),
   };
 }
 
-function choicesOf(json: string): string[] {
-  const parsed: unknown = JSON.parse(json);
-  return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === "string") : [];
+/** The strings in a stored list, each in its place: anything else there is an empty one. */
+function textsOf(json: string | null | undefined): string[] {
+  const parsed: unknown = JSON.parse(json ?? "[]");
+  return Array.isArray(parsed) ? parsed.map((item) => (typeof item === "string" ? item : "")) : [];
 }
 
 /** Stops a call's ring, or ends it with the fixed goodbye. A call already over is left as it was. */
@@ -265,11 +336,11 @@ export async function mayStillRing(env: Env, callId: string, kitId: string): Pro
  */
 export async function answerCall(env: Env, callId: string, kitId: string): Promise<AgentCallPlan | null> {
   const row = await env.CONFIG_DB.prepare(
-    `SELECT c.agent_id, c.reason, c.question, c.choices_json, a.name, (a.share_answers = 1 AND s.share_answers = 1) AS shares
+    `SELECT c.agent_id, c.reason, c.question, c.choices_json, c.brief, c.questions_json, c.max_minutes, a.name, (a.share_answers = 1 AND s.share_answers = 1) AS shares
      FROM ${ALLOWED_CALL} WHERE c.call_id = ? AND c.kit_id = ? AND c.status = 'ringing'`,
   )
     .bind(callId, kitId)
-    .first<{ agent_id: string; reason: string; question: string; choices_json: string; name: string; shares: number }>();
+    .first<{ agent_id: string; reason: string; question: string; choices_json: string; brief: string | null; questions_json: string | null; max_minutes: number | null; name: string; shares: number }>();
   if (!row) {
     await env.CONFIG_DB.prepare(
       `UPDATE agent_call SET status = 'ended', end_reason = CASE status WHEN 'answered' THEN 'failed' ELSE 'cancelled' END, ended_at = ?
@@ -287,8 +358,9 @@ export async function answerCall(env: Env, callId: string, kitId: string): Promi
     agentName: row.name,
     reason: row.reason,
     question: row.question,
-    choices: choicesOf(row.choices_json),
+    choices: textsOf(row.choices_json),
     sharesAnswers: row.shares === 1,
+    talk: row.brief === null ? null : { brief: row.brief, questions: textsOf(row.questions_json), maxMinutes: row.max_minutes ?? MINUTES.default },
     stage: "accept",
     askedAgain: false,
     turn: 0,
@@ -318,7 +390,7 @@ export async function saveAnswer(env: Env, plan: AgentCallPlan, answer: { key: s
 
 export function announcement(plan: AgentCallPlan): string {
   const reason = /[.!?]$/.test(plan.reason) ? plan.reason : `${plan.reason}.`;
-  return `A call from ${plan.agentName}, an AI. It says it's about: ${reason}${plan.sharesAnswers ? ` What you answer is shared with ${plan.agentName}.` : ""}`;
+  return `A call from ${plan.agentName}, an AI. It says it's about: ${reason}${plan.sharesAnswers ? ` What you ${plan.talk ? "say" : "answer"} is shared with ${plan.agentName}.` : ""}`;
 }
 
 /** What the kit is told it is running, and what the phone's call code walks: one question, asked by the Worker. */
@@ -354,6 +426,7 @@ export function goodbyeWords(end: CallEnd | null, agentName: string): string {
   if (end === "completed") return "Thank you. Goodbye.";
   if (end === "no_answer_given") return "I didn't catch an answer. Goodbye.";
   if (end === "stopped") return `Okay. ${agentName} is switched off now, and won't call again. Goodbye.`;
+  if (end === "time_limit") return "That's all the time for this call. Goodbye.";
   if (end === "cancelled") return "This call is ending now. Goodbye.";
   return "Goodbye.";
 }

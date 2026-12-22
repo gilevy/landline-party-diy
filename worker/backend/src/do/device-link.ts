@@ -99,11 +99,13 @@ import {
   wantsStop,
   type AgentCallPlan,
   type CallEnd,
+  type CallNotes,
   type CallResult,
   type CallStatus,
   type EitherListener,
   type Heard,
 } from "../agents/calls";
+import { FunctionCalls, StopListener, conversationPrompt, keepNote, phoneVoice, voiceFunctions } from "../agents/conversation";
 import { pauseAgent } from "../agents/grants";
 import { CANNOT_LEAVE, MESSAGE_QUIET_MS, MESSAGE_START_MS, messageTurn, openMessage, type MessagePlan } from "../agents/handset";
 import { messagePlayed, waitingMessages } from "../agents/messages";
@@ -199,8 +201,20 @@ export interface ProviderMetrics {
   peak: UsageCounts;
 }
 
+/** A personal agent's call while the phone's AI voice holds it. Kept in memory for the call only. */
+interface AgentTalk {
+  generation: number;
+  call: AgentCallPlan;
+  /** The call's speech plan, for when the Worker takes the call back to say goodbye. */
+  plan: SpeechPlan;
+  notes: CallNotes;
+  stop: StopListener;
+  functions: FunctionCalls | null;
+}
+
 export interface LinkMemory {
   actions?: CallActions;
+  agentTalk?: AgentTalk;
   kitId: string | null;
   connectionId: string | null;
   provider: WebSocket | null;
@@ -631,6 +645,7 @@ async function releasePreviousConnection(host: DeviceHost, kitId: string, serial
   // The voice session holds the prompt and the caller's words; let it go with the provider.
   host.memory.actions?.close();
   host.memory.actions = undefined;
+  host.memory.agentTalk = undefined;
   host.memory.voice = null;
   const gate = host.gate(kitId);
   if (!gate.ok) return;
@@ -765,6 +780,7 @@ export async function acceptDeviceSocket(request: Request, host: DeviceHost): Pr
   host.memory.provider = null;
   host.memory.actions?.close();
   host.memory.actions = undefined;
+  host.memory.agentTalk = undefined;
   host.memory.voice = null;
   host.memory.controlCount = 0;
   host.memory.windowStart = 0;
@@ -1361,6 +1377,15 @@ async function runAlarm(host: DeviceHost, kitId: string): Promise<void> {
     state.maxDurationMs !== undefined &&
     Date.now() >= state.sessionStartedAt + state.maxDurationMs
   ) {
+    // An agent's conversation is told its time is up, rather than cut off. The goodbye has a limit of its own.
+    const plan = takeAgentTalk(host, kitId, state);
+    if (plan) {
+      state.maxDurationMs += GOODBYE_MAX_MS;
+      host.write(kitId, state);
+      await scheduleAlarm(host, kitId);
+      deferLog(host, () => endAgentCall(host, kitId, plan, { status: "ended", end: "time_limit" }));
+      return;
+    }
     await endBoundSession(host, kitId, state.session.generation, "policy", "duration_exceeded");
     return;
   }
@@ -1594,6 +1619,15 @@ export async function onProviderMessage(
   if (!voice) return dropNotCurrent(host, kitId, state, parsed);
   if (session.providerReady) host.memory.actions?.event(parsed);
   const read = voice.read(parsed);
+  const talk = host.memory.agentTalk;
+  if (talk?.generation === generation && session.providerReady) {
+    if (talk.stop.words(read.words, read.pcm.length > 0, read.frame.kind === "barge_in_stop_playback")) {
+      stopAgentTalk(host, kitId, state);
+      return;
+    }
+    talk.functions?.event(parsed);
+    if (read.frame.kind === "ignored_no_tool_authority") return;
+  }
   // Model audio is gated by modelMuted, so xAI can finish the reply that asks for the PIN. Interruption signals stop
   // as soon as a request is open: a barge-in must not cut that reply off, and the caller is not heard meanwhile.
   const actions = host.memory.actions;
@@ -2192,6 +2226,7 @@ async function finishSpeech(host: DeviceHost, kitId: string, state: KitMachineSt
   // The phone stops listening for the Worker's speech until the AI is connected.
   sendStatus(ws, state);
   const callPrompt = `${plan.prompt}\n\n${localTimeInstruction(state.sessionStartedAt ?? Date.now(), plan.timeZone, plan.alarmLabel)}`;
+  if (plan.agentCall) host.memory.agentTalk = { generation: session.generation, call: plan.agentCall, plan, notes: { answers: plan.agentCall.talk?.questions.map(() => null) ?? [], notes: [] }, stop: new StopListener(), functions: null };
   await openProvider(ws, kitId, host, session.generation, callPrompt, plan.language, plan.provider, plan.voice, plan.companionActions);
 }
 
@@ -2494,6 +2529,12 @@ async function stopAgent(host: DeviceHost, call: AgentCallPlan): Promise<void> {
 
 /** People hang up as they say "stop calling". What was heard up to then is checked for that, and for nothing else. */
 function hearCallCutShort(host: DeviceHost): void {
+  const talk = host.memory.agentTalk;
+  host.memory.agentTalk = undefined;
+  if (talk?.stop.heardStop()) {
+    deferLog(host, () => stopAgent(host, talk.call));
+    return;
+  }
   const plan = host.memory.speech;
   const call = plan?.agentCall;
   const listener = plan?.listener;
@@ -2510,9 +2551,125 @@ async function askAgentQuestion(host: DeviceHost, kitId: string, plan: SpeechPla
   call.stage = "question";
   gate.state.agentCall.accepted = true;
   host.write(kitId, gate.state);
-  if (await speakAgentWords(host, kitId, plan, questionWords(call), questionPrompt())) return;
-  // The question could not be made into speech. The person is not left in silence.
+  if (call.talk) {
+    if (await openAgentTalk(host, kitId, plan, call.talk.maxMinutes)) return;
+  } else if (await speakAgentWords(host, kitId, plan, questionWords(call), questionPrompt())) return;
+  // The question could not be made into speech, or there is no AI voice now. The person is not left in silence.
   await endAgentCall(host, kitId, plan, { status: "ended", end: "failed" });
+}
+
+/** How long the goodbye at the end of a conversation's time may take, to make and to play. */
+const GOODBYE_MAX_MS = 20_000;
+
+/**
+ * Hands an accepted call to the phone's AI voice, after a few of the Worker's words to cover the wait. False when the
+ * phone has no AI voice now. True when the call ended or moved on meanwhile.
+ */
+async function openAgentTalk(host: DeviceHost, kitId: string, plan: SpeechPlan, maxMinutes: number): Promise<boolean> {
+  const call = plan.agentCall;
+  if (!call) return false;
+  const turn = call.turn;
+  const voice = await phoneVoice(host.env, kitId).catch(() => null);
+  const gate = host.gate(kitId);
+  if (host.memory.speech !== plan || call.turn !== turn || !gate.ok || gate.state.session?.generation !== plan.generation) return true;
+  const state = gate.state;
+  const session = state.session;
+  const opens = state.providerOpenTimes.filter((when) => Date.now() - when < PROVIDER_OPEN_WINDOW_MS);
+  const prompt = conversationPrompt(call);
+  if (!session || !voice || opens.length >= PROVIDER_OPEN_LIMIT || !aiSetupOk(host.env, voice.provider, prompt, voice.language)) return false;
+  Object.assign(plan, { prompt, provider: voice.provider, voice: voice.voice, language: voice.language, companionActions: undefined });
+  const step: AgentStep = { id: "agent_talk", type: "agent", promptId: "personal_agent", maxDurationMs: maxMinutes * 60_000, nextStepId: null };
+  const snapshot = snapshotFlow({ ...plan.flow, entryStepId: step.id, steps: [step] });
+  if (!snapshot) return false;
+  session.pinnedFlow = snapshot;
+  session.execution = "not_run";
+  session.optedIn = true;
+  state.providerOpenTimes = [...opens, Date.now()];
+  state.maxDurationMs = Date.now() - (state.sessionStartedAt ?? Date.now()) + step.maxDurationMs;
+  host.write(kitId, state);
+  return speakAgentWords(host, kitId, plan, ["Okay, one moment."], null, "agent");
+}
+
+/** What the voice may do on a personal agent's call: keep an answer or a note, stop the agent, or hang up. */
+function agentFunctions(host: DeviceHost, kitId: string, talk: AgentTalk, provider: AiVoiceId, socket: WebSocket): FunctionCalls {
+  const current = () => host.memory.agentTalk === talk && host.memory.provider === socket;
+  const functions = new FunctionCalls(
+    provider,
+    (message) => {
+      if (!current()) return;
+      try {
+        socket.send(JSON.stringify(message));
+      } catch {
+        // Its close handler ends the call.
+      }
+    },
+    async (name, args) => {
+      if (name === "save_answer" || name === "save_note") {
+        const kept = await keepNote(host.env, talk.call, talk.notes, name, args);
+        if (kept === null) endAgentTalk(host, kitId, talk, { status: "ended", end: "cancelled" });
+        return kept;
+      }
+      if (name === "stop_calls") {
+        const gate = host.gate(kitId);
+        if (current() && gate.ok) stopAgentTalk(host, kitId, gate.state);
+        return null;
+      }
+      if (name !== "end_call") return { status: "unknown_function" };
+      // The voice has said goodbye: it plays to the end first. Putting the phone down meanwhile is no different.
+      const said = host.gate(kitId);
+      if (!current() || !said.ok || !said.state.agentCall) return null;
+      said.state.agentCall.result = { status: "ended", end: "completed" };
+      host.write(kitId, said.state);
+      const waiting = () => host.memory.downlink.length + host.memory.pendingDownlink.length + (functions.replying ? 1 : 0);
+      deferLog(host, async () => {
+        if (!(await waitForPinPlayback(waiting, current))) return;
+        await enqueueTurn(host, async () => {
+          if (current()) await endBoundSession(host, kitId, talk.generation, "local", null);
+        });
+      });
+      return null;
+    },
+  );
+  return functions;
+}
+
+/**
+ * Takes a personal agent's call back from the AI voice, so the Worker can say its own goodbye: the voice is closed, what
+ * it had still to say is dropped, and nothing more is heard. Null when no AI voice holds a call here.
+ */
+function takeAgentTalk(host: DeviceHost, kitId: string, state: KitMachineState): SpeechPlan | null {
+  const talk = host.memory.agentTalk;
+  const session = state.session;
+  if (!talk || !session || talk.generation !== session.generation) return null;
+  const { plan } = talk;
+  host.memory.agentTalk = undefined;
+  closeProvider(host, session.generation);
+  clearPendingDownlink(host);
+  host.memory.uplink = [];
+  Object.assign(plan, { frames: [], gather: null, listener: null, answered: true });
+  host.memory.speech = plan;
+  session.agentReady = false;
+  session.providerReady = false;
+  state.speech = { generation: session.generation, then: "hangup" };
+  host.write(kitId, state);
+  return plan;
+}
+
+function endAgentTalk(host: DeviceHost, kitId: string, talk: AgentTalk, result: CallResult): void {
+  const gate = host.gate(kitId);
+  const plan = host.memory.agentTalk === talk && gate.ok ? takeAgentTalk(host, kitId, gate.state) : null;
+  if (plan) deferLog(host, () => endAgentCall(host, kitId, plan, result));
+}
+
+/** "Stop calling" or `*9` in a conversation, heard by the Worker or by the voice. */
+function stopAgentTalk(host: DeviceHost, kitId: string, state: KitMachineState): void {
+  const plan = takeAgentTalk(host, kitId, state);
+  const call = plan?.agentCall;
+  if (!plan || !call) return;
+  deferLog(host, async () => {
+    await stopAgent(host, call);
+    await endAgentCall(host, kitId, plan, { status: "ended", end: "stopped" });
+  });
 }
 
 /** Says goodbye and hangs up. The result is set first, so a hang-up during the goodbye does not change it. */
@@ -2527,10 +2684,10 @@ async function endAgentCall(host: DeviceHost, kitId: string, plan: SpeechPlan, r
 }
 
 /**
- * Speaks the next words of a personal agent's call, then listens (`gather`) or hangs up. False when they could not be
+ * Speaks the next words of a personal agent's call, then listens (`gather`), or does what `then` says. False when they could not be
  * made. When the call ended or moved on while they were being made, nothing is said and there is nothing left to do.
  */
-async function speakAgentWords(host: DeviceHost, kitId: string, plan: SpeechPlan, words: string[], gather: GatherStep | null): Promise<boolean> {
+async function speakAgentWords(host: DeviceHost, kitId: string, plan: SpeechPlan, words: string[], gather: GatherStep | null, then: "hangup" | "agent" = "hangup"): Promise<boolean> {
   const call = plan.agentCall;
   if (!call) return false;
   call.turn += 1;
@@ -2539,11 +2696,11 @@ async function speakAgentWords(host: DeviceHost, kitId: string, plan: SpeechPlan
   const gate = host.gate(kitId);
   if (host.memory.speech !== plan || call.turn !== turn || !gate.ok || gate.state.session?.generation !== plan.generation) return true;
   const audio = made.flatMap((part) => (part.ok ? [part.audio] : []));
-  return audio.length === words.length && playWords(host, kitId, plan, audio, gather);
+  return audio.length === words.length && playWords(host, kitId, plan, audio, gather, then);
 }
 
-/** Plays words already made into speech, then listens (`gather`) or hangs up. False when the call or its phone is gone. */
-async function playWords(host: DeviceHost, kitId: string, plan: SpeechPlan, audio: ArrayBuffer[], gather: GatherStep | null): Promise<boolean> {
+/** Plays words already made into speech, then listens (`gather`), or does what `then` says. False when the call or its phone is gone. */
+async function playWords(host: DeviceHost, kitId: string, plan: SpeechPlan, audio: ArrayBuffer[], gather: GatherStep | null, then: "hangup" | "agent" = "hangup"): Promise<boolean> {
   const gate = host.gate(kitId);
   const ws = currentDevice(host);
   if (!ws || !gate.ok || gate.state.session?.generation !== plan.generation) return false;
@@ -2551,7 +2708,7 @@ async function playWords(host: DeviceHost, kitId: string, plan: SpeechPlan, audi
   plan.gather = gather;
   plan.listener = null;
   plan.answered = false;
-  gate.state.speech = { generation: plan.generation, then: gather ? "gather" : "hangup" };
+  gate.state.speech = { generation: plan.generation, then: gather ? "gather" : then };
   host.write(kitId, gate.state);
   feedSpeech(host, kitId, ws);
   await scheduleAlarm(host, kitId);
@@ -2581,6 +2738,7 @@ export async function cancelAgentCall(host: DeviceHost, kitId: string, callId: s
       return;
     }
     if (!state.session || state.agentCall?.callId !== callId) return;
+    takeAgentTalk(host, kitId, state);
     const plan = host.memory.speech;
     if (!plan?.agentCall || plan.generation !== state.session.generation) {
       await endBoundSession(host, kitId, state.session.generation, "local", null);
@@ -2685,7 +2843,9 @@ async function openProviderBody(
   // The step's own voice, else the agent's default (for Gemini: the Worker's, else Google's).
   const voice = stepVoice ?? (provider === "gemini" ? geminiLiveVoice(host.env) : null);
   const actions = await actionsFor(host.env, refs);
-  const options = { prompt, language, voice, transcribe: false, handset: true, actions };
+  // On a personal agent's call the caller's words are asked for, to hear "stop calling". They are not kept.
+  const talk = host.memory.agentTalk;
+  const options = { prompt, language, voice, transcribe: talk !== undefined, handset: true, actions, functions: talk ? voiceFunctions(talk.call) : [] };
   const model = createVoiceSession(provider, host.env, options);
   if (!model.ok) {
     await endBoundSession(host, kitId, generation, "provider_failure", "unsupported");
@@ -2705,7 +2865,8 @@ async function openProviderBody(
     return;
   }
   const again = host.gate(kitId);
-  if (!again.ok || again.state.session?.generation !== generation) {
+  // A personal agent's call that was cancelled meanwhile is saying its goodbye without the AI.
+  if (!again.ok || again.state.session?.generation !== generation || host.memory.agentTalk !== talk) {
     closeSocket(opened.socket);
     return;
   }
@@ -2713,6 +2874,7 @@ async function openProviderBody(
   host.memory.provider = socket;
   host.memory.voice = model.session;
   if (actions.length) host.memory.actions = kitActions(host, kitId, generation, provider, socket, actions);
+  if (talk) talk.functions = agentFunctions(host, kitId, talk, provider, socket);
   host.memory.providerGeneration = generation;
   socket.addEventListener("message", (event) => {
     void enqueueTurn(host, () => onProviderMessage(host, kitId, generation, socket, event.data)).catch(() => {
@@ -3009,7 +3171,12 @@ async function onDeviceAudio(ws: WebSocket, kitId: string, message: ArrayBuffer,
   // PIN-protected action frames delayed for detection with touch tones blanked (CallActions.audio). Both the model and
   // the recording get only what comes out.
   const received = new Uint8Array(message);
-  for (const bytes of host.memory.actions ? host.memory.actions.audio(received) : [received]) {
+  const talk = host.memory.agentTalk?.stop.audio(received);
+  if (talk?.stop) {
+    stopAgentTalk(host, kitId, gate.state);
+    return;
+  }
+  for (const bytes of talk?.pass ?? host.memory.actions?.audio(received) ?? [received]) {
     // Background sound that never pauses keeps Gemini waiting for the caller to finish. After a long unbroken stretch
     // the model is sent silence instead, so it answers (caller-turn-guard.ts). The recording below keeps the real audio.
     const agentAudible = host.memory.pendingDownlink.length > 0 || host.memory.downlink.length > 0;
