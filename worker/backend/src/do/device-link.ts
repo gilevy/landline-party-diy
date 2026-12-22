@@ -2,12 +2,14 @@ import { CallActions, actionsFor } from "../provider/companion";
 import { promptBodyForCall } from "../../../shared/contracts/agent-prompt";
 import {
   agentStepLanguage,
+  FLOW_SCHEMA_VERSION,
   snapshotFlow,
   type AgentLanguage,
   SPEECH_ANSWER_MAX_MS,
   type AgentStep,
   type FlowRevision,
   type GatherStep,
+  type HangupStep,
   type TextStep,
   type WebhookStep,
 } from "../../../shared/contracts/flow";
@@ -76,6 +78,34 @@ import { walkFrom, type FlowAnswer, type SayStep, type SpokenStep } from "../flo
 import { agendaForAi, agendaSpeech, readStepAgenda, stepTimeZone, type Agenda } from "../integrations/google-calendar";
 import { synthesizeSpeech, ttsConfigured } from "../speech/tts";
 import { DtmfListener, VoiceListener, transcribeAnswer } from "../speech/answer";
+import {
+  accepts,
+  agentCallFlow,
+  acceptPrompt,
+  announcement,
+  answerCall,
+  answerFrom,
+  cancelOpenCalls,
+  closeCall,
+  goodbyeWords,
+  hearEither,
+  heardBy,
+  mayStillRing,
+  questionPrompt,
+  questionWords,
+  saveAnswer,
+  sharesNow,
+  unclear,
+  wantsStop,
+  type AgentCallPlan,
+  type CallEnd,
+  type CallResult,
+  type CallStatus,
+  type EitherListener,
+  type Heard,
+} from "../agents/calls";
+import { pauseAgent } from "../agents/grants";
+import { messagePlayed, waitingMessages } from "../agents/messages";
 import { sendStepTexts } from "../step-texts";
 import { sendStepWebhooks } from "../step-webhooks";
 import { answeredAlarm } from "../alarms";
@@ -278,7 +308,7 @@ export interface SpeechPlan {
   /** The question the words lead to (`then: "gather"`), or null. */
   gather: GatherStep | null;
   /** Listening for the answer: the keys pressed so far, or the spoken answer being kept. Null when not listening. */
-  listener: { kind: "dtmf"; keys: DtmfListener; digits: string } | { kind: "speech"; voice: VoiceListener } | null;
+  listener: { kind: "dtmf"; keys: DtmfListener; digits: string } | { kind: "speech"; voice: VoiceListener } | EitherListener | null;
   /** The answer is complete; the alarm finishes it. Audio after this is not heard. */
   answered: boolean;
   prompt: string;
@@ -290,6 +320,21 @@ export interface SpeechPlan {
   companionActions?: string[];
   alarmLabel?: string;
   timeZone: string;
+  /** Set when this is a personal agent's call: what it asks, and how far it has got. No flow runs on it. */
+  agentCall: AgentCallPlan | null;
+  /** The personal agents' messages still to play, one at a time, before `rest`. The first is playing now. */
+  messages: MessageAudio[];
+  /** The phone's own words, for after the messages. */
+  rest: Uint8Array[];
+  /** Whether the caller spoke during this message: the phone drops the sound it holds then, so some was not heard. */
+  spokenOver: VoiceListener;
+  /** This message is being played a second time. */
+  repeated: boolean;
+}
+
+interface MessageAudio {
+  id: string;
+  frames: Uint8Array[];
 }
 
 /** How long after the phone has taken the last frame of the Worker's speech the call goes on: its play buffer's length. */
@@ -372,6 +417,20 @@ async function synthesizeInTime(env: Env, text: string, cache = true): Promise<A
   } finally {
     if (timer !== undefined) clearTimeout(timer);
   }
+}
+
+/** The personal agents' messages waiting for this phone, made into audio together. One that cannot be made waits on. */
+async function speakMessages(env: Env, kitId: string): Promise<MessageAudio[]> {
+  const out: MessageAudio[] = [];
+  if (!ttsConfigured(env)) return out;
+  const waiting = await waitingMessages(env, kitId);
+  const made = await Promise.all(waiting.map((message) => Promise.all(message.words.map((text) => synthesizeInTime(env, text, false)))));
+  waiting.forEach((message, index) => {
+    const parts = (made[index] ?? []).flatMap((part) => (part.ok ? [part.audio] : []));
+    if (parts.length !== message.words.length) return;
+    out.push({ id: message.id, frames: parts.flatMap((audio) => splitEven(new Uint8Array(audio))) });
+  });
+  return out;
 }
 
 /** Initial construction only. A wipe of a live object must keep that object's `turn`. */
@@ -833,7 +892,7 @@ async function handleDeviceMessage(ws: WebSocket, message: string | ArrayBuffer,
   switch (device.message.type) {
     case "digit":
       if (current.state.session?.providerReady) host.memory.actions?.digit(device.message.digit);
-      else if (current.state.speech?.listenUntil !== undefined && host.memory.speech?.listener?.kind === "dtmf") {
+      else if (current.state.speech?.listenUntil !== undefined && ["dtmf", "either"].includes(host.memory.speech?.listener?.kind ?? "")) {
         hearAnswer(host, kitId, new Uint8Array(), device.message.digit);
       }
       return;
@@ -1162,6 +1221,7 @@ async function onDeviceCloseBody(host: DeviceHost, ws: WebSocket, info: DeviceCl
   if (host.memory.pendingBind && host.memory.pendingBind.connectionId !== attached.connectionId) return;
   host.memory.pendingBind = null;
   let state = gate.state;
+  closeAgentCall(host, state.pendingAttempt?.agentCall, "ended", "failed");
   // Stale presence with no call means the Worker already hung up (presence expiry, logged there). Only a close
   // the kit or the network started is logged here.
   if (state.presence === "fresh" || state.session) noteKitLink(host, attached.kitId, deviceCloseEvent(info), info.code);
@@ -1172,6 +1232,7 @@ async function onDeviceCloseBody(host: DeviceHost, ws: WebSocket, info: DeviceCl
     endCapture(host);
     settleCall(host, attached.kitId, state, "device_closed");
     closeProvider(host, state.session.generation);
+    hearCallCutShort(host);
     flushMedia(host);
     state = hangup(state, state.session.generation).state;
     state.flowActivated = false;
@@ -1410,6 +1471,7 @@ export async function endBoundSession(
   endCapture(host);
   settleCall(host, kitId, gate.state, reason);
   closeProvider(host, generation);
+  hearCallCutShort(host);
   flushMedia(host);
   const ended = hangup(gate.state, generation);
   ended.state.flowActivated = false;
@@ -1668,6 +1730,7 @@ async function onOffhook(
   let answeredRingId: string | null = null;
   let answeredPeers: string[] | undefined;
   let answeredAlarm: { alarmId: string; label: string } | undefined;
+  let answeredAgentCall: { callId: string } | undefined;
   if (gate.state.ring) {
     const answering = host.gate(kitId);
     if (answering.ok && answering.state.ring) {
@@ -1675,6 +1738,7 @@ async function onOffhook(
       answeredRingId = answering.state.ring.ringId;
       answeredPeers = answering.state.ring.peers;
       answeredAlarm = answering.state.ring.alarm;
+      answeredAgentCall = answering.state.ring.agentCall;
       answering.state.ring = null;
       host.write(kitId, answering.state);
       noteProvider(host, "ring_answered");
@@ -1728,6 +1792,7 @@ async function onOffhook(
       connectionId: ticket.connectionId,
       inbound: host.memory.inbound,
       ...(answeredAlarm ? { alarm: answeredAlarm } : {}),
+      ...(answeredAgentCall ? { agentCall: answeredAgentCall } : {}),
     };
     remembered.state.bindSerial = ticket.ticket;
     host.write(kitId, remembered.state);
@@ -1743,7 +1808,18 @@ async function finishPendingBind(host: DeviceHost, kitId: string): Promise<void>
   if (!ticket) return;
   const before = host.gate(kitId);
   const alarm = before.ok ? before.state.pendingAttempt?.alarm : undefined;
-  const loaded = await loadAssignment(host.env, kitId, alarm?.alarmId);
+  const agentCallId = before.ok ? before.state.pendingAttempt?.agentCall?.callId : undefined;
+  const answeredRing = host.memory.inbound;
+  // A personal agent's call runs in place of the phone's flow. One that is over already says so and hangs up: whoever
+  // picked up was answering a ring, and did not ask for the phone's own flow.
+  const agentCall = agentCallId ? await answerCall(host.env, agentCallId, kitId).catch(() => null) : null;
+  if (agentCallId && !agentCall) closeAgentCall(host, { callId: agentCallId }, "ended", "failed");
+  // Personal agents' messages come before the phone's own words, and only when someone picks up on their own: whoever
+  // answers an alarm, or a ring of any kind, is answering that, and the messages wait.
+  const messages = agentCallId || alarm || answeredRing ? [] : await speakMessages(host.env, kitId);
+  let loaded = agentCall ? agentAssignment(agentCall) : agentCallId ? wordsOnly("Personal agent", [CALL_OVER]) : await loadAssignment(host.env, kitId, alarm?.alarmId);
+  // A phone whose own flow cannot run still plays the messages that wait on it, and hangs up.
+  if (messages.length > 0 && !(await canRun(host.env, loaded))) loaded = wordsOnly("Messages", []);
   // Told to the AI with its instructions: the local date and time, and that an alarm rang, when one did.
   const timeZone = await householdTimeZone(host.env);
   if (host.memory.pendingBind?.ticket !== ticket.ticket) return;
@@ -1861,14 +1937,16 @@ async function finishPendingBind(host: DeviceHost, kitId: string): Promise<void>
   // A Read my calendar step's words are made fresh each call and never cached.
   const spoken: Uint8Array[] = [];
   const voiced = loaded.spokenBefore.filter((step) => spokenAloud(step, toAi));
-  const items: { text: string; cache: boolean }[] = [];
+  // `optional` words are left out when they cannot be made. Any other failure refuses the call: a personal agent's
+  // question is never asked without the words that say who is asking.
+  const items: { text: string; cache: boolean; optional?: boolean }[] = agentCall ? [{ text: announcement(agentCall), cache: false }] : [];
   for (const step of voiced) {
     if (step.type === "calendar") {
       const read = readOf(step.id);
-      for (const text of agendaSpeech(read.agenda, step, read.zone)) items.push({ text, cache: false });
+      for (const text of agendaSpeech(read.agenda, step, read.zone)) items.push({ text, cache: false, optional: true });
     } else items.push({ text: step.text, cache: true });
   }
-  if (loaded.gather?.promptText) items.push({ text: loaded.gather.promptText, cache: true });
+  if (loaded.gather?.promptText) items.push({ text: loaded.gather.promptText, cache: !agentCall });
   if (items.length > 0 || loaded.gather?.input === "speech") {
     if (!ttsConfigured(host.env)) {
       noteUnplaced(host, kitId, { kind: placedKind(host, "phone"), outcome: "rejected" });
@@ -1882,7 +1960,7 @@ async function finishPendingBind(host: DeviceHost, kitId: string): Promise<void>
       const made = await synthesizeInTime(host.env, item.text, item.cache);
       if (host.memory.pendingBind?.ticket !== ticket.ticket) return;
       // The calendar's words are extra: if they cannot be made into speech, the call goes on without them.
-      if (!made.ok && !item.cache) continue;
+      if (!made.ok && item.optional) continue;
       if (!made.ok) {
         const now = host.gate(kitId);
         if (!now.ok) return;
@@ -1933,7 +2011,8 @@ async function finishPendingBind(host: DeviceHost, kitId: string): Promise<void>
   endCapture(host);
   // A call the Worker runs alone is not recorded: the caller is heard by no one, and the words are the owner's own.
   host.memory.capture = speechOnly ? null : startCapture(host.env, kitId, occupied.state.sessionStartedAt);
-  beginCall(host, kitId, occupied.state, speechOnly ? loaded.flow.name : undefined);
+  occupied.state.agentCall = agentCall ? { callId: agentCall.callId } : null;
+  beginCall(host, kitId, occupied.state, speechOnly ? loaded.flow.name : undefined, agentCallId !== undefined);
   occupied.state.maxDurationMs = snapshot.maxDurationMs ?? 300_000;
   if (!speechOnly) occupied.state.providerOpenTimes = [...opens, Date.now()];
   occupied.state.pendingAttempt = null;
@@ -1945,14 +2024,14 @@ async function finishPendingBind(host: DeviceHost, kitId: string): Promise<void>
   occupied.state.beforeCall =
     !speechOnly && (loaded.textsBefore.length > 0 || loaded.webhooksBefore.length > 0) ? { flowId: loaded.flow.flowId, revision: loaded.flow.revision, stepId: loaded.flow.entryStepId } : null;
   const then = loaded.gather ? "gather" : speechOnly ? "hangup" : "agent";
-  occupied.state.speech = spoken.length > 0 || speechOnly ? { generation, then } : null;
+  occupied.state.speech = spoken.length > 0 || messages.length > 0 || speechOnly ? { generation, then } : null;
   occupied.state.providerFrom = undefined;
   flushMedia(host);
   host.memory.answers = [];
   host.memory.speech = occupied.state.speech
     ? {
         generation,
-        frames: spoken,
+        frames: messages[0] ? [...messages[0].frames] : spoken,
         prompt,
         language: loaded.language,
         provider: loaded.provider,
@@ -1965,6 +2044,11 @@ async function finishPendingBind(host: DeviceHost, kitId: string): Promise<void>
         gather: loaded.gather,
         listener: null,
         answered: false,
+        agentCall,
+        messages,
+        rest: spoken,
+        spokenOver: new VoiceListener(0),
+        repeated: false,
       }
     : null;
   if (speechOnly) {
@@ -2044,11 +2128,40 @@ function feedSpeech(host: DeviceHost, kitId: string, ws: WebSocket): void {
   void scheduleAlarm(host, kitId).catch(() => undefined);
 }
 
+/**
+ * A personal agent's message has just played: takes it off its queue and sets up the next words, or false when there are
+ * none. One the caller spoke over is played once more, and if they speak over that too, it waits for the next pick-up.
+ */
+function nextAfterMessage(host: DeviceHost, kitId: string, plan: SpeechPlan): boolean {
+  const message = plan.messages[0];
+  if (!message) return false;
+  const cut = plan.spokenOver.heard();
+  plan.spokenOver = new VoiceListener(0);
+  if (cut && !plan.repeated) {
+    plan.repeated = true;
+    plan.frames = [...message.frames];
+    return true;
+  }
+  plan.repeated = false;
+  plan.messages.shift();
+  if (!cut) deferLog(host, () => messagePlayed(host.env, kitId, message.id));
+  plan.frames = plan.messages[0] ? [...plan.messages[0].frames] : plan.rest;
+  return plan.frames.length > 0;
+}
+
 /** The Worker's spoken part is over: hang up, listen for an answer, or open Talk to AI with the prompt it was given. */
 async function finishSpeech(host: DeviceHost, kitId: string, state: KitMachineState): Promise<void> {
   const session = state.session;
   const plan = host.memory.speech;
   if (!session || state.speech?.generation !== session.generation) return;
+  const device = currentDevice(host);
+  if (plan && plan.generation === session.generation && device && nextAfterMessage(host, kitId, plan)) {
+    state.speech = { generation: session.generation, then: state.speech.then };
+    host.write(kitId, state);
+    feedSpeech(host, kitId, device);
+    await scheduleAlarm(host, kitId);
+    return;
+  }
   if (state.speech.then === "gather" && plan && plan.generation === session.generation && plan.gather) {
     startListening(host, kitId, state, plan, plan.gather);
     await scheduleAlarm(host, kitId);
@@ -2085,8 +2198,9 @@ function startListening(host: DeviceHost, kitId: string, state: KitMachineState,
   if (!session) return;
   plan.frames = [];
   plan.answered = false;
-  plan.listener =
-    gather.input === "dtmf"
+  plan.listener = plan.agentCall
+    ? { kind: "either", keys: new DtmfListener(), voice: new VoiceListener(gather.timeoutMs), digits: "" }
+    : gather.input === "dtmf"
       ? { kind: "dtmf", keys: new DtmfListener(), digits: "" }
       : { kind: "speech", voice: new VoiceListener(Math.min(gather.timeoutMs, SPEECH_ANSWER_MAX_MS)) };
   // Frames the phone numbered while the Worker spoke were dropped; none may wait on bytes that will not come.
@@ -2101,7 +2215,8 @@ function hearAnswer(host: DeviceHost, kitId: string, bytes: Uint8Array, pulse?: 
   const listener = plan?.listener;
   if (!plan || !listener || plan.answered || !plan.gather) return;
   let complete = false;
-  if (listener.kind === "dtmf") {
+  if (listener.kind === "either") complete = hearEither(listener, bytes, pulse);
+  else if (listener.kind === "dtmf") {
     const maxDigits = plan.gather.input === "dtmf" ? plan.gather.maxDigits : 1;
     for (const key of pulse ? [pulse] : listener.keys.push(bytes)) {
       // # ends the answer early and is not part of it.
@@ -2140,6 +2255,11 @@ async function finishListening(host: DeviceHost, kitId: string, state: KitMachin
   state.speech = { generation: session.generation, then: "gather" };
   host.write(kitId, state);
   await scheduleAlarm(host, kitId);
+  if (listener.kind === "either") {
+    const turn = plan.agentCall?.turn ?? 0;
+    await continueAgentCall(host, kitId, plan, await heardBy(host.env, listener), turn);
+    return;
+  }
   let value: string | null;
   if (listener.kind === "dtmf") value = listener.digits || null;
   else value = listener.voice.heard() ? await transcribeAnswer(host.env, listener.voice.audio()) : null;
@@ -2253,6 +2373,150 @@ async function continueFlow(host: DeviceHost, kitId: string, fromStepId: string 
   }
   feedSpeech(host, kitId, ws);
   await scheduleAlarm(host, kitId);
+}
+
+/**
+ * A personal agent's call after something was heard, or the time for it ran out: on to the question, or to the goodbye.
+ * `turn` is the call's when the listening ended: if it has moved on since, it was cancelled.
+ */
+async function continueAgentCall(host: DeviceHost, kitId: string, plan: SpeechPlan, heard: Heard, turn: number): Promise<void> {
+  const call = plan.agentCall;
+  if (!call) return;
+  // Before anything else: someone who says "stop calling" and puts the phone down still means it.
+  if (wantsStop(heard)) {
+    await stopAgent(host, call);
+    if (host.memory.speech === plan && call.turn === turn) await endAgentCall(host, kitId, plan, { status: call.stage === "accept" ? "declined" : "ended", end: "stopped" });
+    return;
+  }
+  if (call.turn !== turn || host.memory.speech !== plan) return;
+  if (call.stage === "accept") {
+    if (accepts(heard)) await askAgentQuestion(host, kitId, plan);
+    else if (unclear(heard) && !call.askedAgain) {
+      call.askedAgain = true;
+      const accept = acceptPrompt(call);
+      if (await speakAgentWords(host, kitId, plan, [`Sorry, I didn't catch that. ${accept.promptText}`], accept)) return;
+      await endAgentCall(host, kitId, plan, { status: "declined", end: "failed" });
+    } else await endAgentCall(host, kitId, plan, { status: "declined", end: null });
+    return;
+  }
+  // Sharing can be switched off during a call, but not on: the person was told what is shared when they picked up.
+  const shares = await sharesNow(host.env, call).catch(() => false);
+  if (call.turn !== turn || host.memory.speech !== plan) return;
+  if (shares === null) {
+    await endAgentCall(host, kitId, plan, { status: "ended", end: "cancelled" });
+    return;
+  }
+  call.sharesAnswers = call.sharesAnswers && shares;
+  const answer = answerFrom(call, heard);
+  if (answer) await saveAnswer(host.env, call, answer);
+  if (call.turn === turn) await endAgentCall(host, kitId, plan, { status: "ended", end: answer ? "completed" : "no_answer_given" });
+}
+
+/** Someone said to stop: the agent is paused, and its other calls end. */
+async function stopAgent(host: DeviceHost, call: AgentCallPlan): Promise<void> {
+  await pauseAgent(host.env, call.agentId);
+  deferLog(host, () => cancelOpenCalls(host.env, call.agentId, call.callId));
+  noteProvider(host, "personal_agent_paused");
+}
+
+/** People hang up as they say "stop calling". What was heard up to then is checked for that, and for nothing else. */
+function hearCallCutShort(host: DeviceHost): void {
+  const plan = host.memory.speech;
+  const call = plan?.agentCall;
+  const listener = plan?.listener;
+  if (!call || listener?.kind !== "either") return;
+  deferLog(host, async () => {
+    if (wantsStop(await heardBy(host.env, listener))) await stopAgent(host, call);
+  });
+}
+
+async function askAgentQuestion(host: DeviceHost, kitId: string, plan: SpeechPlan): Promise<void> {
+  const call = plan.agentCall;
+  const gate = host.gate(kitId);
+  if (!call || !gate.ok || gate.state.session?.generation !== plan.generation || !gate.state.agentCall) return;
+  call.stage = "question";
+  gate.state.agentCall.accepted = true;
+  host.write(kitId, gate.state);
+  if (await speakAgentWords(host, kitId, plan, questionWords(call), questionPrompt())) return;
+  // The question could not be made into speech. The person is not left in silence.
+  await endAgentCall(host, kitId, plan, { status: "ended", end: "failed" });
+}
+
+/** Says goodbye and hangs up. The result is set first, so a hang-up during the goodbye does not change it. */
+async function endAgentCall(host: DeviceHost, kitId: string, plan: SpeechPlan, result: CallResult): Promise<void> {
+  const call = plan.agentCall;
+  const gate = host.gate(kitId);
+  if (!call || !gate.ok || gate.state.session?.generation !== plan.generation || !gate.state.agentCall) return;
+  gate.state.agentCall.result = result;
+  host.write(kitId, gate.state);
+  if (await speakAgentWords(host, kitId, plan, [goodbyeWords(result.end, call.agentName)], null)) return;
+  await endBoundSession(host, kitId, plan.generation, "local", null);
+}
+
+/**
+ * Speaks the next words of a personal agent's call, then listens (`gather`) or hangs up. False when they could not be
+ * made. When the call ended or moved on while they were being made, nothing is said and there is nothing left to do.
+ */
+async function speakAgentWords(host: DeviceHost, kitId: string, plan: SpeechPlan, words: string[], gather: GatherStep | null): Promise<boolean> {
+  const call = plan.agentCall;
+  if (!call) return false;
+  call.turn += 1;
+  const turn = call.turn;
+  const made = await Promise.all(words.map((text) => synthesizeInTime(host.env, text, false)));
+  const gate = host.gate(kitId);
+  if (host.memory.speech !== plan || call.turn !== turn || !gate.ok || gate.state.session?.generation !== plan.generation) return true;
+  const audio = made.flatMap((part) => (part.ok ? [part.audio] : []));
+  const ws = currentDevice(host);
+  if (audio.length !== words.length || !ws) return false;
+  plan.frames = audio.flatMap((part) => splitEven(new Uint8Array(part)));
+  plan.gather = gather;
+  plan.listener = null;
+  plan.answered = false;
+  gate.state.speech = { generation: plan.generation, then: gather ? "gather" : "hangup" };
+  host.write(kitId, gate.state);
+  feedSpeech(host, kitId, ws);
+  await scheduleAlarm(host, kitId);
+  return true;
+}
+
+/**
+ * Ends one personal agent's call wherever it has got to: still ringing, just picked up, or live. The record is closed
+ * first, so a pick-up at the same moment finds the call gone.
+ */
+export async function cancelAgentCall(host: DeviceHost, kitId: string, callId: string): Promise<void> {
+  await closeCall(host.env, callId, "ended", "cancelled");
+  await enqueueTurn(host, async () => {
+    restorePending(host, kitId);
+    const gate = host.gate(kitId);
+    if (!gate.ok) return;
+    const state = gate.state;
+    if (state.ring?.agentCall?.callId === callId) {
+      expireRing(host, kitId, state, "cancelled");
+      await scheduleAlarm(host, kitId);
+      return;
+    }
+    const ticket = host.memory.pendingBind;
+    if (ticket && state.pendingAttempt?.agentCall?.callId === callId) {
+      noteUnplaced(host, kitId, { kind: "in_network", outcome: "failed" });
+      closeUnbound(host, state, ticket.ws, ticket.intentId, "refused", "unsupported");
+      return;
+    }
+    if (!state.session || state.agentCall?.callId !== callId) return;
+    const plan = host.memory.speech;
+    if (!plan?.agentCall || plan.generation !== state.session.generation) {
+      await endBoundSession(host, kitId, state.session.generation, "local", null);
+      return;
+    }
+    // Quiet now, and deaf: nothing said from here is an answer. The goodbye is made outside this turn, so a hang-up is
+    // still heard meanwhile.
+    plan.agentCall.turn += 1;
+    plan.frames = [];
+    plan.listener = null;
+    plan.answered = true;
+    state.speech = { generation: plan.generation, then: "hangup" };
+    host.write(kitId, state);
+    deferLog(host, () => endAgentCall(host, kitId, plan, { status: "ended", end: "cancelled" }));
+  });
 }
 
 function kitActions(host: DeviceHost, kitId: string, generation: number, provider: AiVoiceId, socket: WebSocket, actions: Awaited<ReturnType<typeof actionsFor>>) {
@@ -2521,6 +2785,7 @@ async function localHangup(
   endCapture(host);
   settleCall(host, kitId, ended.state, "local");
   closeProvider(host, generation);
+  hearCallCutShort(host);
   flushMedia(host);
   ended.state.flowActivated = false;
   if (host.memory.boundIntentId) {
@@ -2587,6 +2852,8 @@ function closeUnbound(
   if (kitId) {
     const gate = host.gate(kitId);
     if (gate.ok) {
+      // Picked up, then put down or refused before the call was connected.
+      closeAgentCall(host, gate.state.pendingAttempt?.agentCall, reason === "local" ? "declined" : "ended", reason === "local" ? "hung_up" : "failed");
       rememberClosed(gate.state, intentId);
       gate.state.pendingAttempt = null;
       gate.state.flowActivated = false;
@@ -2626,7 +2893,9 @@ async function onDeviceAudio(ws: WebSocket, kitId: string, message: ArrayBuffer,
     // Heard by no one while the Worker speaks. Not recorded either: the recording is of a conversation. While it
     // listens for an answer, the Worker hears it for that answer only.
     releaseUplinkHead(host, head);
-    if (gate.state.speech?.listenUntil !== undefined && message.byteLength === head.byteLength) hearAnswer(host, kitId, new Uint8Array(message));
+    if (message.byteLength !== head.byteLength) return;
+    if (gate.state.speech?.listenUntil !== undefined) hearAnswer(host, kitId, new Uint8Array(message));
+    else host.memory.speech?.spokenOver.push(new Uint8Array(message));
     return;
   }
   if (!session?.providerReady || !host.memory.provider || !head) {
@@ -2933,6 +3202,63 @@ async function loadAssignment(
   };
 }
 
+/** A personal agent's call in the shape of a flow: the Worker asks whether to talk, and no AI or flow step follows. */
+function agentAssignment(call: AgentCallPlan): Extract<Awaited<ReturnType<typeof loadAssignment>>, { ok: true }> {
+  return {
+    ok: true,
+    flow: agentCallFlow(call),
+    optedIn: false,
+    prompt: "",
+    language: agentStepLanguage({}),
+    provider: "gemini",
+    voice: null,
+    agentStepId: null,
+    textsBefore: [],
+    webhooksBefore: [],
+    saysBefore: [],
+    spokenBefore: [],
+    speechOnly: true,
+    gather: acceptPrompt(call),
+    visits: new Map(),
+  };
+}
+
+const CALL_OVER = "That call is already over. Goodbye.";
+
+/** A call that says these words (after any waiting messages) and hangs up, in the shape of a flow. */
+function wordsOnly(name: string, words: string[]): Extract<Awaited<ReturnType<typeof loadAssignment>>, { ok: true }> {
+  const says = words.map((text, index): SayStep => ({ id: `say_${index + 1}`, type: "play", text, nextStepId: null }));
+  const end: HangupStep = { id: "say_end", type: "hangup", reason: "completed" };
+  return {
+    ok: true,
+    flow: { schemaVersion: FLOW_SCHEMA_VERSION, flowId: "words_only", name, revision: 1, entryStepId: end.id, steps: [end] },
+    optedIn: false,
+    prompt: "",
+    language: agentStepLanguage({}),
+    provider: "gemini",
+    voice: null,
+    agentStepId: null,
+    textsBefore: [],
+    webhooksBefore: [],
+    saysBefore: says,
+    spokenBefore: says,
+    speechOnly: true,
+    gather: null,
+    visits: new Map(),
+  };
+}
+
+/**
+ * Whether a pick-up would run this, by the same rules that refuse it below. A flow that dials an emergency number counts
+ * as one that runs, so its own refusal stands.
+ */
+async function canRun(env: Env, loaded: Awaited<ReturnType<typeof loadAssignment>>): Promise<boolean> {
+  if (!loaded.ok) return loaded.reason === "emergency";
+  if (loaded.saysBefore.length > SAYS_BEFORE_MAX || calendarCount(loaded.spokenBefore) > CALENDAR_STEPS_MAX) return false;
+  if (loaded.speechOnly) return true;
+  return loaded.optedIn && loaded.agentStepId !== null && loaded.prompt !== "" && aiSetupOk(env, loaded.provider, loaded.prompt, loaded.language) && (await aiVoiceHasKey(env, loaded.provider));
+}
+
 /** The call's setup can be built for this AI voice. Only Gemini has a model to check, from `GEMINI_LIVE_MODEL`. */
 function aiSetupOk(env: Env, provider: AiVoiceId, prompt: string, language: AgentLanguage): boolean {
   return provider !== "gemini" || buildSetupMessage(env.GEMINI_LIVE_MODEL, prompt, { language }).ok;
@@ -3123,7 +3449,7 @@ function expireRing(host: DeviceHost, kitId: string, state: KitMachineState, rea
   if (!ring) return;
   host.write(kitId, endUnansweredRing(state).state);
   noteProvider(host, reason === "no_answer" ? "ring_no_answer" : "ring_cancelled");
-  noteRing(host, kitId, ring);
+  noteRing(host, kitId, ring, reason !== "no_answer");
   const socket = deviceSocket(host);
   if (!socket) return;
   try {
@@ -3146,6 +3472,7 @@ export async function offerDeviceRing(
   peers?: string[],
   groupId?: string,
   alarm?: { alarmId: string; label: string },
+  agentCallId?: string,
 ): Promise<{ ok: true; state: KitMachineState } | { ok: false; error: "unauthorized" | "busy" | "offline"; state: KitMachineState | null }> {
   let result: { ok: true; state: KitMachineState } | { ok: false; error: "unauthorized" | "busy" | "offline"; state: KitMachineState | null } = {
     ok: false,
@@ -3153,12 +3480,15 @@ export async function offerDeviceRing(
     state: null,
   };
   await enqueueTurn(host, async () => {
+    // A cancel closes the call's record and then takes a turn here. One that came first is seen in the record, and one
+    // that comes later finds the ring.
+    const calledOff = agentCallId !== undefined && !(await mayStillRing(host.env, agentCallId, kitId).catch(() => false));
     const gate = host.gate(kitId);
     if (!gate.ok) return;
     // Another phone answered this ring before this offer got here. Ringing now would ring after the answer.
     const answeredAlready = host.memory.withdrawnRingId === ringId;
     if (answeredAlready) host.memory.withdrawnRingId = null;
-    if (answeredAlready || gate.state.session || gate.state.ring || host.memory.pendingBind || gate.state.pendingAttempt) {
+    if (answeredAlready || calledOff || gate.state.session || gate.state.ring || host.memory.pendingBind || gate.state.pendingAttempt) {
       result = { ok: false, error: "busy", state: gate.state };
       return;
     }
@@ -3180,6 +3510,7 @@ export async function offerDeviceRing(
       ...(peers !== undefined ? { peers: [...peers] } : {}),
       ...(groupId !== undefined ? { groupId } : {}),
       ...(alarm !== undefined ? { alarm } : {}),
+      ...(agentCallId !== undefined ? { agentCall: { callId: agentCallId } } : {}),
     };
     host.write(kitId, offered.state);
     try {
@@ -3499,8 +3830,14 @@ function noteUnplaced(
   }
 }
 
+/** Ends a personal agent's call in its record, after this turn. Nothing to do for any other call. */
+function closeAgentCall(host: DeviceHost, call: { callId: string } | null | undefined, status: CallStatus, end: CallEnd | null): void {
+  if (call) deferLog(host, () => closeCall(host.env, call.callId, status, end));
+}
+
 /** A ring that ended without this phone taking the call. Cancel, timeout, and answered-elsewhere are all missed. */
-function noteRing(host: DeviceHost, kitId: string, ring: { ringId: string; offeredAt?: number; alarm?: unknown }): void {
+function noteRing(host: DeviceHost, kitId: string, ring: NonNullable<KitMachineState["ring"]>, cancelled = false): void {
+  closeAgentCall(host, ring.agentCall, cancelled ? "ended" : "no_answer", cancelled ? "cancelled" : null);
   // An alarm nobody picked up is not a missed call from another phone. The alarm keeps its own last outcome.
   if (ring.alarm) return;
   try {
@@ -3529,6 +3866,8 @@ function beginCall(
   state: KitMachineState,
   /** The flow's name, for a call the Worker runs with no AI: the log shows it as the other party. */
   workerRun?: string,
+  /** A personal agent rang, so the call is not from another phone. */
+  fromAgent = false,
 ): void {
   try {
     const startedAt = state.sessionStartedAt ?? Date.now();
@@ -3539,7 +3878,7 @@ function beginCall(
       startedAt,
       direction: inbound ? "in" : "out",
       kind: inbound ? "in_network" : workerRun !== undefined ? "phone" : "ai",
-      otherParty: inbound ? null : workerRun !== undefined ? workerRun.slice(0, 40) : "AI",
+      otherParty: inbound && !fromAgent ? null : workerRun !== undefined ? workerRun.slice(0, 40) : "AI",
       ready: false,
     };
     host.memory.inbound = false;
@@ -3569,6 +3908,11 @@ function settleCall(
   reason: "local" | "provider_failure" | "policy" | "device_closed",
 ): void {
   try {
+    const agentCall = state.agentCall;
+    state.agentCall = null;
+    if (agentCall?.result) closeAgentCall(host, agentCall, agentCall.result.status, agentCall.result.end as CallEnd | null);
+    else if (reason === "local" || reason === "device_closed") closeAgentCall(host, agentCall, agentCall?.accepted ? "ended" : "declined", "hung_up");
+    else closeAgentCall(host, agentCall, "ended", "failed");
     const after = state.afterCall ?? null;
     state.afterCall = null;
     state.beforeCall = null;

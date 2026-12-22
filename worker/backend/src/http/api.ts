@@ -44,6 +44,8 @@ import { geminiCredentialEnv, type GeminiCredentialEnv } from "../integrations/g
 import { anyAiVoiceReady } from "../integrations/ai-voice";
 import { integrationsRoute } from "./integrations";
 import { alarmsRoute } from "../alarms";
+import { mcpRoute } from "../agents/mcp";
+import { agentsRoute } from "../agents/routes";
 import { exportCalls, exportOneCall, listCalls, type ExportDeps } from "../call-export";
 import { callWaveform, readCallDetail, streamCallAudio } from "../call-playback";
 import { provideTestCallDeps, testCallRoute, type TestCallDeps } from "./test-call";
@@ -79,6 +81,7 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
   try {
     // `return await` keeps every route rejection inside this try, so a D1 or RPC failure gets the contract envelope.
     if (request.method === "GET" && url.pathname === "/v0/device/socket") return await deviceSocket(request, env);
+    if (url.pathname === "/mcp") return await mcpRoute(request, env, { deviceLookupAllowed, throttleExceeded, json });
     if (url.pathname.startsWith("/v0/companions/") || url.pathname === "/v0/companions") {
       const room = env.COMPANIONS.getByName("household");
       const auth = request.headers.get("authorization") ?? "";
@@ -151,6 +154,9 @@ export async function handleRequest(request: Request, env: Env): Promise<Respons
     if (request.method === "POST" && operatorDelete) return await deleteOperatorRoute(request, env, operatorDelete[1] ?? "");
     if (url.pathname === "/v0/alarms" || url.pathname.startsWith("/v0/alarms/") || url.pathname === "/v0/household/time-zone") {
       return await alarmsRoute(request, env, url.pathname, { operatorSession, mutationAllowed, readBody, json, unauthorized, note });
+    }
+    if (url.pathname === "/v0/agents" || url.pathname.startsWith("/v0/agents/")) {
+      return await agentsRoute(request, env, url.pathname, { operatorSession, mutationAllowed, readBody, json, unauthorized, note });
     }
     if (url.pathname === "/v0/integrations" || url.pathname.startsWith("/v0/integrations/")) {
       return await integrationsRoute(request, env, url.pathname, { operatorSession, mutationAllowed, readBody, json, unauthorized, note });
