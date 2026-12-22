@@ -808,6 +808,56 @@ describe("messages", () => {
     }
   });
 
+  it("keeps a message for a normal pick-up when someone answers an alarm or a ring", async () => {
+    await openPhone();
+    const { token } = await makeAgent();
+    await tool(token, "leave_message", { phone: KIT, text: "The plumber comes at three.", request_id: requestId() });
+    phone = await Phone.connect();
+    const kit = env.KIT_PRESENCE.getByName(KIT);
+    for (const alarm of [{ alarmId: "alm_0123456789ab", label: "Wake up" }, undefined]) {
+      expect(await kit.operatorOfferRing(KIT, alarm ? "ring_alarm_0123456789" : "ring_group_0123456789", Date.now() + 30_000, [], undefined, alarm)).toMatchObject({ ok: true });
+      await phone.pickUp();
+      expect(phone.count("audio_out")).toBeGreaterThan(0);
+      expect(spoken.join()).not.toContain("plumber");
+      await phone.hangUp();
+    }
+    await phone.pickUp();
+    expect(spoken).toContain("The plumber comes at three.");
+  });
+
+  it("says once that an agent's access has expired, and plays its messages if the owner renews it", async () => {
+    await openPhone();
+    const { agentId, token } = await makeAgent();
+    await tool(token, "leave_message", { phone: KIT, text: "The plumber comes at three.", request_id: requestId() });
+    const expire = () => env.CONFIG_DB.prepare("UPDATE personal_agent SET expires_at = ?").bind(Date.now() - 1).run();
+    const told = () => env.CONFIG_DB.prepare("SELECT expiry_told_at IS NOT NULL FROM personal_agent_phone WHERE kit_id = ?").bind(KIT).first("expiry_told_at IS NOT NULL");
+    const notice = "Messages from Robin's helper, an AI, were not played, because its access has expired.";
+    await expire();
+    phone = await Phone.connect();
+    // Put down part way, it is said again. Once heard, it is not.
+    await phone.pickUp();
+    expect(spoken).toContain(notice);
+    await phone.hangUp();
+    spoken = [];
+    await phone.pickUp();
+    expect(spoken).toContain(notice);
+    expect(spoken.join()).not.toContain("plumber");
+    await phone.heardItAll();
+    await waitFor(async () => (await told()) === 1, "the notice to be marked as heard");
+    await phone.hangUp();
+    spoken = [];
+    await phone.pickUp();
+    expect(spoken.join()).not.toContain("expired");
+    await phone.hangUp();
+
+    expect((await post(`/v0/agents/${agentId}/renew`, { expiresInDays: 0 })).status).toBe(400);
+    expect((await post(`/v0/agents/${agentId}/renew`, {})).status).toBe(200);
+    expect(await told()).toBe(0);
+    expect((await tool(token, "list_phones")).refused).toBeNull();
+    await phone.pickUp();
+    expect(spoken).toContain("The plumber comes at three.");
+  });
+
   it("refuses a message when the Worker cannot speak", async () => {
     await openPhone();
     const { agentId } = await makeAgent();
