@@ -44,7 +44,7 @@ An agent gets both permissions unless you pass `--can messages` or `--can ring`.
 On the phone's Flow tab, choose **Add a step**, then **Keypad menu**. Type what the phone says ("Press 1 to start my assistant, or 2 to leave it a message"), then choose what each key does:
 
 - **Send to a webhook** posts the key pressed to an address, for example one that starts your agent.
-- **Leave a message for an agent** says who the message is for, listens for up to a minute, and puts the words in that agent's inbox. The agent reads them with `get_messages`, and `reply_to_message` plays its answer at that phone's next pick-up.
+- **Leave a message** says who the message is for, listens for up to a minute, and puts the words in that agent's inbox. The agent reads them with `get_messages`, and `reply_to_message` plays its answer at that phone's next pick-up.
 - **Say something** speaks a line.
 
 When the key has done its job, or nobody presses one, the call goes on to what comes next.

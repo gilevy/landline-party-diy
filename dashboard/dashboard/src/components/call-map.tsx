@@ -1340,7 +1340,7 @@ function MenuEditor({
                 onChange={(event) => editKey(index, { action: NEW_ACTION[event.target.value as MenuAction["does"]] })}
               >
                 <option value="webhook">Send to a webhook</option>
-                <option value="message">Leave a message for an agent</option>
+                <option value="message">Leave a message</option>
                 <option value="say">Say something</option>
               </select>
             </div>
