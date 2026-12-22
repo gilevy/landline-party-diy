@@ -1755,6 +1755,30 @@ describe("a live call with a personal agent", () => {
     expect((await tool(token, "join_call", { call_id: callId })).refused).toBe("phone_not_available");
   });
 
+  it("starts a Claude Code scheduled task the way it asks to be started", async () => {
+    const url = "https://api.anthropic.com/v1/claude_code/routines/trig_test/fire";
+    const sent: { headers: Headers; body: Record<string, any> }[] = [];
+    network.use(
+      http.post(url, async ({ request }) => {
+        sent.push({ headers: request.headers, body: (await request.json()) as Record<string, any> });
+        return HttpResponse.json({ type: "routine_fire" });
+      }),
+    );
+    const { agentId, token } = await liveAgent();
+    expect((await post(`/v0/agents/${agentId}/start`, { url, key: START_KEY })).status).toBe(200);
+    await setFlow([connect(agentId), BYE]);
+    await pickUp();
+    await waitFor(() => sent.length === 1, "the task to be started");
+    expect(sent[0]!.headers.get("authorization")).toBe(`Bearer ${START_KEY}`);
+    expect(sent[0]!.headers.get("anthropic-version")).toMatch(/^\d{4}-\d\d-\d\d$/);
+    expect(Object.keys(sent[0]!.body)).toEqual(["text"]);
+    const event = JSON.parse(sent[0]!.body.text) as Record<string, string>;
+    expect(event).toMatchObject({ event: "call.waiting", call_id: expect.stringMatching(/^lcall_/) });
+    await voiceReady();
+    expect((await tool(token, "join_call", { call_id: event.call_id })).refused).toBeNull();
+    expect(starts).toEqual([]);
+  });
+
   it("starts an agent only so many times an hour", async () => {
     const { agentId } = await liveAgent();
     await setFlow([connect(agentId), BYE]);

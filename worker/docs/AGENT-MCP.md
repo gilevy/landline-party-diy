@@ -71,6 +71,8 @@ AGENT_START_KEY=... node scripts/manage-agents.mjs start <agent_id> --url https:
 
 `start` saves the webhook's address and key, encrypted like the keys on the Integrations page, and nothing shows them again. `start <agent_id> --off` removes them, and so does revoking the agent. `node scripts/try-agent.mjs` times how fast your agent starts and answers, without a phone, and prints instructions to give it.
 
+**Claude** can be that agent too, as a Claude Code scheduled task (once called a routine) with an API trigger. Use the task's own address, which ends in `/fire`, and its token as the key: the Worker sees the address and sends what Claude expects. The call's JSON reaches the task in a `routine-fire-payload` block, so its instructions must say to use it. The task reaches this MCP server through a `.mcp.json` file in its repository. For the timing test, use `try-agent.mjs --agent claude`.
+
 **What happens on the call.** The phone says "I'm getting Robin's helper, an AI. What you ask it is shared with it." The Worker posts `{"event": "call.waiting", "call_id": "...", "phone_name": "..."}` to the webhook. The agent calls `join_call`, then `wait_for_turn` for each question and `say` to answer. The caller hears the phone's own AI voice throughout, so its AI switch must be on.
 
 - **What the agent gets.** Only what the voice passes on to it, as text: not the sound, and not the rest of the call. Numbers with five or more digits are cut out. Shorter ones, such as a year, go through.
@@ -123,5 +125,5 @@ Calls and unread messages are deleted after 30 days, and messages 7 days after t
 - Signing in with OAuth. A pasted token is the only way to connect.
 - A page for this in the dashboard. The script above and `/v0/agents` are the only controls.
 - An agent joining a call nobody asked it into, staying on the line of a call it placed, or ringing back when a reply arrives.
-- Starting an agent in any way but a webhook with a key.
+- Starting an agent in any way but a webhook with a key, or as a Claude Code scheduled task.
 - Waking an agent when a message arrives.
