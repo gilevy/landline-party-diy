@@ -41,26 +41,26 @@ An agent gets both permissions unless you pass `--can messages` or `--can ring`.
 
 ## What people hear
 
-"A call from Robin's helper, an AI. It says it's about: the weekend. To talk, press 1 or say yes. If not, just hang up. To stop its calls, say stop calling."
+"A call from Robin's helper, an AI. It says it's about: the weekend. To talk to Robin's helper, an AI, press 1 or say yes. If not, just hang up. To stop its calls, say stop calling."
 
-The Worker says who is calling and that it is an AI; the agent cannot change those words. The reason and the question are the agent's own, read out as written. Without a yes, the call ends and the question is never asked. The Worker listens once it has finished speaking, not while it speaks.
+The Worker says who is calling and that it is an AI; the agent cannot change those words. The reason and the question are the agent's own, read out as written. Without a yes, the call ends and the question is never asked. Only a plain yes counts ("yes", "sure", "okay, go ahead"); after an unclear reply the Worker asks once more. If the call was cancelled as the phone was picked up, the Worker says it is over and hangs up. The Worker listens once it has finished speaking, not while it speaks.
 
-Saying "stop calling" or dialing `*9` ends the call and pauses that agent everywhere until you run `manage-agents.mjs resume <agent_id>`. Only the English words are recognized.
+Saying "stop calling" or dialing `*9` ends the call and pauses that agent everywhere until you run `manage-agents.mjs resume <agent_id>`, even if the person hangs up right after saying it. Only the English words are recognized.
 
 ## Limits
 
 - **Hours.** A phone rings for agents from 09:00 to 20:00 household time, or your own `--from` and `--to`. **Household time is UTC until you set a time zone** (any phone's Alarms tab). Messages are not limited by hours.
 - **Rings.** 3 an hour and 10 a day for each phone, and the same for each agent. Every ring counts, answered or not. The API can change both numbers (`backend/src/agents/routes.ts`).
-- **Messages.** 5 waiting for a phone from one agent, 3 played at one pick-up.
+- **Messages.** 5 waiting for a phone from one agent, 3 played at one pick-up. A message plays again if someone speaks over it, because the phone drops sound while they do. A phone whose own flow cannot run (Talk to AI with AI off, for example) plays its messages and hangs up.
 - **Reach.** Only the phones you name. An agent cannot dial a number, reach emergency services, or use Computer Companion.
 
 ## What the agent learns
 
-By default, only the call's status and which key was pressed. A spoken answer is not stored or sent; the agent is told only that there was one. To share spoken answers as text, pass `--share` both when opening the phone and when adding the agent. The announcement then says that answers are shared.
+By default, only the call's status and which key was pressed. A spoken answer is not stored or sent; the agent is told only that there was one. To share spoken answers as text, pass `--share` both when opening the phone and when adding the agent. The announcement then says that answers are shared. Switching sharing off, or closing the phone to calls, also applies to a call in progress.
 
-**Never say or dial a PIN on an agent's call.** Nothing on these calls needs one. An answer is one key at most, and four or more digits in a row are cut out of spoken answers before they are stored. The Worker also refuses questions that plainly ask for a PIN, password, code or account number. That check is a word list, so an agent could still find a way to ask.
+**Never say or dial a PIN on an agent's call.** Nothing on these calls needs one. An answer is one key at most, and numbers that together have four or more digits are cut out of spoken answers before they are stored. The Worker also refuses questions that plainly ask for a PIN, password, code or account number. Both are best effort: they know common English wordings, so a number said in an unusual way, or a roundabout question, can get by.
 
-Calls and unread messages are deleted after 30 days, and messages 7 days after the agent reads them. `manage-agents.mjs show <agent_id>` lists every ring and message. `revoke` stops the token at once, ends any call in progress and deletes the agent's messages.
+Calls and unread messages are deleted after 30 days, and messages 7 days after the agent reads them. `manage-agents.mjs show <agent_id>` lists the last 100 rings and the last 100 messages. `revoke` stops the token at once, ends any call in progress and deletes the agent's messages.
 
 ## Not built yet
 

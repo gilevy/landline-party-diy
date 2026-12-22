@@ -2,7 +2,7 @@ import { FLOW_SCHEMA_VERSION, type FlowRevision, type GatherStep } from "../../.
 import { RING_TIMEOUT_MS } from "../../../shared/contracts/group";
 import { randomHex } from "../http/passwords";
 import { recordOperational } from "../retention";
-import type { DtmfListener, VoiceListener } from "../speech/answer";
+import { transcribeAnswer, type DtmfListener, type VoiceListener } from "../speech/answer";
 import { ttsConfigured } from "../speech/tts";
 import {
   AGENT_ACTIVE,
@@ -85,6 +85,8 @@ export interface AgentCallPlan {
   choices: string[];
   sharesAnswers: boolean;
   stage: "accept" | "question";
+  /** The reply to "press 1 or say yes" was unclear, so it was asked again. Once is enough. */
+  askedAgain: boolean;
   /** Goes up each time the call moves on, so words still being made when it was cancelled are dropped. */
   turn: number;
 }
@@ -231,6 +233,14 @@ export async function cancelOpenCalls(env: Env, agentId: string, except: string 
   await Promise.allSettled(rows.results.filter((row) => row.call_id !== except).map((row) => cancelCall(env, agentId, row.call_id)));
 }
 
+/** Cancels every call open on a phone that was just closed to agents' calls. */
+export async function cancelPhoneCalls(env: Env, kitId: string): Promise<void> {
+  const rows = await env.CONFIG_DB.prepare("SELECT call_id, agent_id FROM agent_call WHERE kit_id = ? AND status IN ('ringing', 'answered') AND placed_at > ?")
+    .bind(kitId, Date.now() - CALL_LOST_MS)
+    .all<{ call_id: string; agent_id: string }>();
+  await Promise.allSettled(rows.results.map((row) => cancelCall(env, row.agent_id, row.call_id)));
+}
+
 /** Ends a call's record. The first ending stands, so paths that both report one can each call this. */
 export async function closeCall(env: Env, callId: string, status: CallStatus, end: CallEnd | null): Promise<void> {
   await env.CONFIG_DB.prepare("UPDATE agent_call SET status = ?, end_reason = ?, ended_at = ? WHERE call_id = ? AND status IN ('ringing', 'answered')")
@@ -238,22 +248,35 @@ export async function closeCall(env: Env, callId: string, status: CallStatus, en
     .run();
 }
 
+/** A call that its agent and its phone both still allow. */
+const ALLOWED_CALL = `agent_call c
+     JOIN personal_agent a ON a.agent_id = c.agent_id AND a.revoked_at IS NULL AND a.paused_at IS NULL
+     JOIN agent_phone_setting s ON s.kit_id = c.kit_id AND s.access = 'rings'`;
+
+/** Whether a call may still ring its phone. The phone asks just before it rings, since a cancel can overtake the ring. */
+export async function mayStillRing(env: Env, callId: string, kitId: string): Promise<boolean> {
+  return (await env.CONFIG_DB.prepare(`SELECT 1 FROM ${ALLOWED_CALL} WHERE c.call_id = ? AND c.kit_id = ? AND c.status = 'ringing'`).bind(callId, kitId).first()) !== null;
+}
+
 /**
  * The call for a ring that was just picked up, marking it answered. Null when it was cancelled, or its agent paused or
- * revoked, or the phone closed to agents since: the phone then runs its own flow.
+ * revoked, or the phone closed to agents since. Null too when it was answered already: the Worker restarted before it
+ * could speak, and what the person has heard is not known.
  */
 export async function answerCall(env: Env, callId: string, kitId: string): Promise<AgentCallPlan | null> {
   const row = await env.CONFIG_DB.prepare(
     `SELECT c.agent_id, c.reason, c.question, c.choices_json, a.name, (a.share_answers = 1 AND s.share_answers = 1) AS shares
-     FROM agent_call c
-     JOIN personal_agent a ON a.agent_id = c.agent_id AND a.revoked_at IS NULL AND a.paused_at IS NULL
-     JOIN agent_phone_setting s ON s.kit_id = c.kit_id AND s.access = 'rings'
-     WHERE c.call_id = ? AND c.kit_id = ? AND c.status = 'ringing'`,
+     FROM ${ALLOWED_CALL} WHERE c.call_id = ? AND c.kit_id = ? AND c.status = 'ringing'`,
   )
     .bind(callId, kitId)
     .first<{ agent_id: string; reason: string; question: string; choices_json: string; name: string; shares: number }>();
   if (!row) {
-    await closeCall(env, callId, "ended", "cancelled");
+    await env.CONFIG_DB.prepare(
+      `UPDATE agent_call SET status = 'ended', end_reason = CASE status WHEN 'answered' THEN 'failed' ELSE 'cancelled' END, ended_at = ?
+       WHERE call_id = ? AND status IN ('ringing', 'answered')`,
+    )
+      .bind(Date.now(), callId)
+      .run();
     return null;
   }
   const answered = await env.CONFIG_DB.prepare("UPDATE agent_call SET status = 'answered', answered_at = ? WHERE call_id = ? AND status = 'ringing'").bind(Date.now(), callId).run();
@@ -267,8 +290,20 @@ export async function answerCall(env: Env, callId: string, kitId: string): Promi
     choices: choicesOf(row.choices_json),
     sharesAnswers: row.shares === 1,
     stage: "accept",
+    askedAgain: false,
     turn: 0,
   };
+}
+
+/**
+ * Whether this call's spoken answers are shared at this moment, or null when the call is not allowed any more. Read as
+ * an answer is kept, because the owner may have changed either since the call began.
+ */
+export async function sharesNow(env: Env, plan: AgentCallPlan): Promise<boolean | null> {
+  const row = await env.CONFIG_DB.prepare(`SELECT (a.share_answers = 1 AND s.share_answers = 1) AS shares FROM ${ALLOWED_CALL} WHERE c.call_id = ?`)
+    .bind(plan.callId)
+    .first<{ shares: number }>();
+  return row ? row.shares === 1 : null;
 }
 
 /** Keeps the answer. Words the owner does not share are not stored at all, only that there were some. */
@@ -288,18 +323,19 @@ export function announcement(plan: AgentCallPlan): string {
 
 /** What the kit is told it is running, and what the phone's call code walks: one question, asked by the Worker. */
 export function agentCallFlow(plan: AgentCallPlan): FlowRevision {
-  const accept = acceptPrompt();
+  const accept = acceptPrompt(plan);
   return { schemaVersion: FLOW_SCHEMA_VERSION, flowId: "agent_call", name: plan.agentName, revision: 1, entryStepId: accept.id, steps: [accept] };
 }
 
-export function acceptPrompt(): GatherStep {
+/** Names the agent and says it is an AI once more: someone who spoke over the announcement may not have heard it. */
+export function acceptPrompt(plan: AgentCallPlan): GatherStep {
   return {
     id: "agent_accept",
     type: "gather",
     input: "dtmf",
     maxDigits: 1,
     timeoutMs: ACCEPT_WAIT_MS,
-    promptText: "To talk, press 1 or say yes. If not, just hang up. To stop its calls, say stop calling.",
+    promptText: `To talk to ${plan.agentName}, an AI, press 1 or say yes. If not, just hang up. To stop its calls, say stop calling.`,
     nextStepId: null,
   };
 }
@@ -345,22 +381,35 @@ export function hearEither(listener: EitherListener, bytes: Uint8Array, pulse?: 
   return listener.digits === "" && !pulse && listener.voice.push(bytes);
 }
 
+/** What a listener has: a key it was given, or the words in the voice it kept. */
+export async function heardBy(env: Env, listener: EitherListener): Promise<Heard> {
+  const key = /[0-9]$/.test(listener.digits) ? listener.digits : null;
+  return { key, words: key === null && listener.voice.heard() ? await transcribeAnswer(env, listener.voice.audio()) : null };
+}
+
 /** Longer than this is someone talking, not a command: "tell them to stop calling the plumber" must not pause anyone. */
 const COMMAND_WORDS_MAX = 6;
 
 function commandWords(words: string | null): string {
-  const text = (words ?? "").toLowerCase().replace(/’/g, "'").replace(/[^a-z0-9' ]+/g, " ").trim();
-  return text.split(/\s+/).length <= COMMAND_WORDS_MAX ? text : "";
+  const text = (words ?? "").toLowerCase().replace(/’/g, "'").replace(/[^a-z0-9']+/g, " ").trim();
+  return text.split(" ").length <= COMMAND_WORDS_MAX ? text : "";
 }
 
 export function wantsStop(heard: Heard): boolean {
   return heard.key === "*9" || /\bstop (calling|the calls|these calls)\b/.test(commandWords(heard.words));
 }
 
+/** A yes and nothing else. "Why should I say yes?" and "okay, goodbye" hold the same words and are not one. */
+const PLAIN_YES = /^((uh|um|oh|well|hi|hello) )*(yes|yeah|yep|yup|sure|ok|okay|go ahead)( (yes|yeah|sure|ok|okay|please|thanks|thank you|go ahead|that's fine))*$/;
+
 export function accepts(heard: Heard): boolean {
   if (heard.key !== null) return heard.key === "1";
-  const text = commandWords(heard.words);
-  return /\b(yes|yeah|yep|yup|sure|ok|okay)\b/.test(text) && !/\b(no|nope|not|don't)\b/.test(text);
+  return !(heard.words ?? "").includes("?") && PLAIN_YES.test(commandWords(heard.words));
+}
+
+/** Something was said that is neither a yes nor a no. Another key, or silence, is a no. */
+export function unclear(heard: Heard): boolean {
+  return heard.key === null && heard.words !== null && !accepts(heard) && !/\b(no|nope|nah|not|don't|bye|goodbye)\b/.test(commandWords(heard.words));
 }
 
 /** The answer in what was heard, or null when it holds none. A spoken choice counts as its key only when it is shared. */

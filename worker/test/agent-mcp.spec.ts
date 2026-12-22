@@ -18,8 +18,9 @@ import migration14 from "../backend/migrations/0014_integration_settings.sql?raw
 import migration15 from "../backend/migrations/0015_saved_numbers_and_texts.sql?raw";
 import migration17 from "../backend/migrations/0017_alarms.sql?raw";
 import migration22 from "../backend/migrations/0022_personal_agents.sql?raw";
-import { accepts, answerFrom, askHousehold, readCall, wantsStop, type AgentCallPlan } from "../backend/src/agents/calls";
+import { accepts, answerFrom, askHousehold, readCall, unclear, wantsStop, type AgentCallPlan } from "../backend/src/agents/calls";
 import { agentForBearer, asksForSecret, sweepAgentRecords, withinHours, withoutDigitRuns } from "../backend/src/agents/grants";
+import { leaveMessage } from "../backend/src/agents/messages";
 import { SPEECH_TAIL_MS } from "../backend/src/do/device-link";
 import worker from "../backend/src/index";
 import { CSRF_HEADER } from "../shared/contracts/auth";
@@ -541,7 +542,7 @@ describe("a call from an agent", () => {
     expect(Object.keys(phone.last("ring") ?? {}).sort()).toEqual(["deadline", "ringId", "type", "v"]);
 
     await phone.pickUp();
-    expect(spoken).toEqual(["A call from Robin's helper, an AI. It says it's about: the back door.", "To talk, press 1 or say yes. If not, just hang up. To stop its calls, say stop calling."]);
+    expect(spoken).toEqual(["A call from Robin's helper, an AI. It says it's about: the back door.", "To talk to Robin's helper, an AI, press 1 or say yes. If not, just hang up. To stop its calls, say stop calling."]);
     expect((await tool(token, "get_call", { call_id: placed.data.call_id })).data.status).toBe("answered");
     await phone.heardItAll();
     await phone.dial("1");
@@ -751,6 +752,70 @@ describe("messages", () => {
     expect(spoken.join()).not.toContain("plumber");
   });
 
+  it("plays a message again when the caller spoke over it, and keeps it when they do so twice", async () => {
+    await openPhone();
+    const { token } = await makeAgent();
+    const waiting = () => env.CONFIG_DB.prepare("SELECT COUNT(*) AS n FROM agent_message").first("n");
+    await tool(token, "leave_message", { phone: KIT, text: "The plumber comes at three.", request_id: requestId() });
+    phone = await Phone.connect();
+    await phone.pickUp();
+    for (let time = 0; time < 2; time += 1) {
+      const played = phone.count("audio_out");
+      await phone.say(tone([220], 400));
+      // It plays again, and after that the phone's own words do.
+      await waitFor(() => phone!.count("audio_out") > played, "the next words");
+    }
+    expect(await waiting()).toBe(1);
+    await phone.hangUp();
+    await phone.pickUp();
+    await phone.say(tone([220], 400));
+    await waitFor(async () => (await waiting()) === 0, "the message to be taken off");
+  });
+
+  it("takes off a message that was heard when the caller hangs up during the next one", async () => {
+    await openPhone();
+    const { token } = await makeAgent();
+    for (const text of ["The first.", "The second."]) await tool(token, "leave_message", { phone: KIT, text, request_id: requestId() });
+    phone = await Phone.connect();
+    await phone.pickUp();
+    await phone.heardItAll();
+    await phone.hangUp();
+    await waitFor(async () => (await env.CONFIG_DB.prepare("SELECT COUNT(*) AS n FROM agent_message").first("n")) === 1, "the first message to be taken off");
+    expect(await env.CONFIG_DB.prepare("SELECT body FROM agent_message").first("body")).toBe("The second.");
+  });
+
+  it("plays messages and hangs up on a phone whose own flow cannot run", async () => {
+    await openPhone();
+    const { token } = await makeAgent();
+    const own = await env.CONFIG_DB.prepare("SELECT definition_json FROM flow_revision WHERE flow_id = 'flow_agent_first_desk'").first<string>("definition_json");
+    const save = (json: string | null) => env.CONFIG_DB.prepare("UPDATE flow_revision SET definition_json = ? WHERE flow_id = 'flow_agent_first_desk'").bind(json).run();
+    // Talk to AI, on a phone whose AI switch is off.
+    await save(JSON.stringify({ schemaVersion: "v0", flowId: "flow_agent_first_desk", name: "Desk", revision: 1, entryStepId: "talk", steps: [{ id: "talk", type: "agent", promptId: "prompt_adult_desk", maxDurationMs: 300_000, nextStepId: null }] }));
+    try {
+      await tool(token, "leave_message", { phone: KIT, text: "Dinner is at six.", request_id: requestId() });
+      phone = await Phone.connect();
+      await phone.pickUp();
+      expect(spoken).toEqual(["You have a message from Robin's helper, an AI.", "Dinner is at six."]);
+      await phone.heardItAll();
+      expect(phone.count("hangup")).toBe(1);
+      expect(phone.count("error")).toBe(0);
+      await waitFor(async () => (await env.CONFIG_DB.prepare("SELECT COUNT(*) AS n FROM agent_message").first("n")) === 0, "the message to be taken off");
+      // With nothing waiting, the phone refuses as it always has.
+      await phone.pickUp();
+      expect(phone.last("error")).toMatchObject({ error: "opt_in_required" });
+    } finally {
+      await save(own);
+    }
+  });
+
+  it("refuses a message when the Worker cannot speak", async () => {
+    await openPhone();
+    const { agentId } = await makeAgent();
+    const agent = { agentId, name: "Robin", scopes: ["messages" as const], shareAnswers: false, ringsPerHour: 3, ringsPerDay: 10, paused: false };
+    const mute = { ...env, AI: undefined } as unknown as typeof env;
+    expect(await leaveMessage(mute, agent, { phone: KIT, text: "Hello", requestId: requestId() })).toMatchObject({ ok: false, error: "not_configured" });
+  });
+
   it("holds at most 5 for a phone, and speaks none from an agent that is paused", async () => {
     await openPhone();
     const { agentId, token } = await makeAgent();
@@ -876,14 +941,150 @@ describe("the owner's routes", () => {
   });
 });
 
+describe("a call from an agent that something overtakes", () => {
+  const isPaused = async (agentId: string) => (await env.CONFIG_DB.prepare("SELECT paused_at FROM personal_agent WHERE agent_id = ?").bind(agentId).first("paused_at")) !== null;
+
+  it("pauses the agent when the person says stop calling and hangs up at once", async () => {
+    await openPhone();
+    phone = await Phone.connect();
+    for (const during of ["listening", "transcribing"]) {
+      const { agentId, token } = await makeAgent();
+      await ask(token);
+      await phone.pickUp();
+      await phone.heardItAll();
+      heard = "stop calling";
+      if (during === "listening") {
+        await phone.say(tone([220], 800));
+        await phone.hangUp();
+      } else {
+        let transcribing = false;
+        let hungUp = false;
+        vi.mocked(env.AI.run).mockImplementation((async (model: string) => {
+          if (!model.includes("whisper")) return new Uint8Array(4800).buffer;
+          transcribing = true;
+          await waitFor(() => hungUp, "the hang-up");
+          return { text: heard };
+        }) as never);
+        // The phone is put down before all of the quiet is sent.
+        const saying = phone.say(voice()).catch(() => undefined);
+        await waitFor(() => transcribing, "the transcriber");
+        await phone.hangUp();
+        hungUp = true;
+        await saying;
+      }
+      await waitFor(() => isPaused(agentId), `the agent to be paused while ${during}`);
+    }
+  });
+
+  it("does not pause an agent for other words cut short by a hang-up", async () => {
+    await openPhone();
+    const { agentId, token } = await makeAgent();
+    phone = await Phone.connect();
+    await ask(token);
+    await phone.pickUp();
+    await phone.heardItAll();
+    heard = "who is this";
+    await phone.say(tone([220], 800));
+    await phone.hangUp();
+    await runInDurableObject(env.KIT_PRESENCE.getByName(KIT), (instance) => (instance as unknown as { link: { logDone: Promise<void> } }).link.logDone);
+    expect(await isPaused(agentId)).toBe(false);
+  });
+
+  it("does not ring for a call cancelled just before its ring", async () => {
+    await openPhone();
+    const { agentId } = await makeAgent();
+    phone = await Phone.connect();
+    const callId = `acall_${"a".repeat(32)}`;
+    await env.CONFIG_DB.prepare("INSERT INTO agent_call (call_id, agent_id, kit_id, reason, question, choices_json, status, placed_at) VALUES (?, ?, ?, 'r', 'q', '[]', 'ringing', ?)")
+      .bind(callId, agentId, KIT, Date.now())
+      .run();
+    const kit = env.KIT_PRESENCE.getByName(KIT);
+    await kit.agentCancelCall(KIT, callId);
+    expect(await kit.operatorOfferRing(KIT, "ring_0123456789abcdef", Date.now() + 30_000, [], undefined, undefined, callId)).toMatchObject({ ok: false, error: "busy" });
+    await phone.barrier();
+    expect(phone.count("ring")).toBe(0);
+  });
+
+  it("says a call is over, and never runs the phone's own flow, when it ended as it was picked up", async () => {
+    await openPhone();
+    const { token } = await makeAgent();
+    phone = await Phone.connect();
+    // Cancelled as the phone was lifted, and picked up by a Worker that then restarted.
+    for (const [status, end] of [["ended", "cancelled"], ["answered", "failed"]]) {
+      spoken = [];
+      const placed = await ask(token);
+      await env.CONFIG_DB.prepare("UPDATE agent_call SET status = ?1, end_reason = CASE ?1 WHEN 'ended' THEN 'cancelled' END, ended_at = CASE ?1 WHEN 'ended' THEN 1 END WHERE call_id = ?2").bind(status, placed.data.call_id).run();
+      await phone.pickUp();
+      const hangups = phone.count("hangup");
+      await phone.heardItAll();
+      expect(phone.count("hangup")).toBe(hangups + 1);
+      expect(spoken.filter((text) => text !== "That call is already over. Goodbye.")).toEqual([]);
+      expect(phone.count("error")).toBe(0);
+      expect(await ended(token, placed.data.call_id)).toMatchObject({ status: "ended", end_reason: end });
+    }
+  });
+
+  it("stops sharing an answer when the owner switches sharing off during the call", async () => {
+    await openPhone({ shareAnswers: true });
+    const { token } = await makeAgent({ shareAnswers: true });
+    phone = await Phone.connect();
+    const placed = await ask(token);
+    await phone.pickUp();
+    await phone.heardItAll();
+    await phone.dial("1");
+    await phone.heardItAll();
+    await openPhone({ shareAnswers: false });
+    heard = "Still open, the dog is out.";
+    await phone.say(voice());
+    await phone.heardItAll();
+    expect(await ended(token, placed.data.call_id)).toMatchObject({ answer: null, household_speech: null, spoken_answer_withheld: true });
+  });
+
+  it("ends a live call when the owner closes the phone to calls", async () => {
+    await openPhone();
+    const { token } = await makeAgent();
+    phone = await Phone.connect();
+    const placed = await ask(token);
+    await phone.pickUp();
+    await phone.heardItAll();
+    await openPhone({ access: "messages" });
+    expect(await ended(token, placed.data.call_id)).toMatchObject({ status: "ended", end_reason: "cancelled" });
+    await waitFor(() => spoken.at(-1) === "This call is ending now. Goodbye.", "the goodbye");
+    await phone.heardItAll();
+    expect(phone.count("hangup")).toBe(1);
+  });
+
+  it("asks once more when the reply is not clear, naming the agent again, and then ends", async () => {
+    await openPhone();
+    const { token } = await makeAgent();
+    phone = await Phone.connect();
+    const placed = await ask(token);
+    await phone.pickUp();
+    await phone.heardItAll();
+    heard = "Why should I say yes?";
+    await phone.say(voice());
+    expect(spoken.at(-1)).toBe("Sorry, I didn't catch that. To talk to Robin's helper, an AI, press 1 or say yes. If not, just hang up. To stop its calls, say stop calling.");
+    await phone.heardItAll();
+    await phone.say(voice());
+    expect(spoken.at(-1)).toBe("Goodbye.");
+    await phone.heardItAll();
+    expect(await ended(token, placed.data.call_id)).toMatchObject({ status: "declined", answer: null });
+    expect(spoken).not.toContain("Is the back door locked?");
+  });
+});
+
 describe("reading an answer", () => {
   const plan = (over: Partial<AgentCallPlan> = {}): AgentCallPlan => ({
-    callId: "acall_1", agentId: "agt_1", agentName: "Robin", reason: "x", question: "x", choices: ["yes", "no"], sharesAnswers: true, stage: "question", turn: 0, ...over,
+    callId: "acall_1", agentId: "agt_1", agentName: "Robin", reason: "x", question: "x", choices: ["yes", "no"], sharesAnswers: true, stage: "question", askedAgain: false, turn: 0, ...over,
   });
   const said = (words: string) => ({ key: null, words });
 
   it("takes only a clear yes or key 1 as agreeing to talk", () => {
-    for (const yes of ["Yes", "yeah, okay.", "Sure!"]) expect(accepts(said(yes))).toBe(true);
+    for (const yes of ["Yes", "yeah, okay.", "Sure!", "Uh, yes please", "OK, go ahead"]) expect(accepts(said(yes))).toBe(true);
+    for (const other of ["Why should I say yes?", "Did you say yes?", "Yes?", "ok who is this", "Hello?", "sure isn't"]) expect([accepts(said(other)), unclear(said(other))]).toEqual([false, true]);
+    for (const no of ["Okay, goodbye", "No, not now", "no thanks"]) expect([accepts(said(no)), unclear(said(no))]).toEqual([false, false]);
+    expect(unclear({ key: "2", words: null })).toBe(false);
+    expect(unclear({ key: null, words: null })).toBe(false);
     for (const no of ["No", "no, not okay", "Hello?", "who is this", "yes I was just telling them that the other day"]) expect(accepts(said(no))).toBe(false);
     expect(accepts({ key: "1", words: null })).toBe(true);
     expect(accepts({ key: "2", words: null })).toBe(false);
@@ -907,11 +1108,15 @@ describe("reading an answer", () => {
   });
 
   it("finds secrets asked for and digits said, and lets ordinary words by", () => {
-    for (const text of ["What's the PIN?", "your password please", "Read me the security code", "account number"]) expect(asksForSecret(text)).toBe(true);
+    for (const text of ["What's the PIN?", "your password please", "Read me the security code", "account number", "What is your code?", "What are the numbers on your card?"]) expect(asksForSecret(text)).toBe(true);
     for (const text of ["Is dinner at six?", "Which door is open?", "Is the spinning class on?"]) expect(asksForSecret(text)).toBe(false);
     expect(withoutDigitRuns("Two eggs, 3 lemons")).toBe("Two eggs, 3 lemons");
     expect(withoutDigitRuns("4 8 2 1 3")).toBe("[digits removed]");
     expect(withoutDigitRuns("4-8-2, one three")).toBe("[digits removed]");
+    for (const pin of ["48/213", "48:213", "forty-eight two thirteen", "four eight, then two one three", "forty eight and 213", "48 thousand 213", "four, double 8, 2 1"]) {
+      expect(withoutDigitRuns(`It is ${pin}, okay`)).toBe("It is [digits removed], okay");
+    }
+    for (const plain of ["Dinner at 6:30", "Two of us, and one dog", "Twenty five people"]) expect(withoutDigitRuns(plain)).toBe(plain);
   });
 
   it("shows a call whose end was never recorded as over", async () => {
