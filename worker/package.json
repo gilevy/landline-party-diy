@@ -20,6 +20,10 @@
     "predeploy:check": "node scripts/predeploy-check.mjs",
     "preview:deploy": "npm run build:dashboard:test && node scripts/dev-setup.mjs --test-config && WRANGLER_SEND_METRICS=false wrangler dev -c wrangler.test.jsonc --local --ip 127.0.0.1 --port 8788 --var OPERATOR_ORIGIN:http://localhost:8788"
   },
+  "dependencies": {
+    "@modelcontextprotocol/server": "2.6.0",
+    "zod": "4.6.7"
+  },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "1.6.1",
     "@msw/cloudflare": "0.2.0",

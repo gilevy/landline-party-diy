@@ -35,6 +35,8 @@ export interface KitMachineState {
     offeredAt?: number;
     /** Present when an alarm rang this phone: picking up runs that alarm's flow. Not part of any device message. */
     alarm?: { alarmId: string; label: string };
+    /** Present when a personal agent rang this phone: picking up runs that agent's call. Not part of any device message. */
+    agentCall?: { callId: string };
   } | null;
   ignoredLateProviderFrames: number;
   /** True after flow_assigned for the live session. Restored after an in-process memory wipe. */
@@ -89,7 +91,14 @@ export interface KitMachineState {
     inbound?: boolean;
     /** The ring it answered was an alarm's: the call runs that alarm's flow, and the AI is told so. */
     alarm?: { alarmId: string; label: string };
+    /** The ring it answered was a personal agent's: the call says so, and asks what the agent asked. */
+    agentCall?: { callId: string };
   } | null;
+  /**
+   * The live call is a personal agent's. `accepted` once the person agreed to talk; `result` once the Worker knows how
+   * the call ends, while it says goodbye. The call's record is closed from these. Not part of any device message.
+   */
+  agentCall?: { callId: string; accepted?: boolean; result?: { status: "declined" | "ended"; end: string | null } } | null;
   /** Connection id of the socket that is current. A close or frame for any other id is ignored. Not a device message. */
   connectionId?: string;
   /** When this kit's live socket was replaced. Kept on the row so a flap survives hibernation. Not a device message. */

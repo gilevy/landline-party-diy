@@ -5,7 +5,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import { addOperator, listOperators, mintKitCredential, removeOperator } from "./operator-client.mjs";
+import { addOperator, agentRequest, listOperators, mintKitCredential, removeOperator } from "./operator-client.mjs";
 import { requestOperatorReset } from "./reset-operator-lib.mjs";
 import { writeSecretFile } from "./secret-file.mjs";
 // Registers the recording-export tests in this same `node --test` run.
@@ -238,6 +238,24 @@ describe("operator management client", () => {
     const redirecting = async () => new Response(null, { status: 302, headers: { location: "https://elsewhere.example/" } });
     assert.deepEqual(await listOperators({ ...owner, fetchImpl: redirecting }), { ok: false, error: "redirect_refused" });
     assert.deepEqual(await listOperators({ ...owner, workerUrl: "http://a.example", fetchImpl: worker.fetchImpl }), { ok: false, error: "https_required" });
+  });
+});
+
+describe("agentRequest", () => {
+  it("signs in, sends one request with the session, signs out, and passes a refusal on", async () => {
+    const seen = [];
+    const fetchImpl = async (url, init) => {
+      const path = new URL(url).pathname;
+      seen.push(`${init.method} ${path}`);
+      assert.equal(init.redirect, "manual");
+      if (path === "/v0/session") return new Response("{}", { status: 200, headers: { "set-cookie": "s=1; HttpOnly" } });
+      assert.equal(init.headers.cookie, "s=1");
+      return path === "/v0/agents" ? Response.json({ agents: [] }) : Response.json({ error: "not_found" }, { status: 404 });
+    };
+    const owner = { workerUrl: "https://a.example", username: "op", password: "made-up-password", fetchImpl };
+    assert.deepEqual(await agentRequest({ ...owner, path: "" }), { ok: true, body: { agents: [] } });
+    assert.deepEqual(await agentRequest({ ...owner, path: "/agt_1/revoke", body: {} }), { ok: false, error: "not_found" });
+    assert.deepEqual(seen, ["POST /v0/session", "GET /v0/agents", "DELETE /v0/session", "POST /v0/session", "POST /v0/agents/agt_1/revoke", "DELETE /v0/session"]);
   });
 });
 

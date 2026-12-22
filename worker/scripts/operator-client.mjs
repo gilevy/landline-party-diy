@@ -197,3 +197,17 @@ export async function removeOperator({ workerUrl, origin, username, password, ta
   if (removed.response.status === 404 && body.missing === "operator") return { ok: false, error: "unknown_operator" };
   return operatorRouteFailure(removed.response.status, body);
 }
+
+/** Signs in, makes one request under `/v0/agents` (a POST when there is a `body`), and signs out. */
+export async function agentRequest({ workerUrl, origin, username, password, path, body, fetchImpl = fetch }) {
+  const session = await signIn({ workerUrl, origin, username, password, fetchImpl });
+  if (!session.ok) return session;
+  const init = body === undefined ? { method: "GET", headers: { cookie: session.headers.cookie } } : { method: "POST", headers: session.headers, body: JSON.stringify(body) };
+  const sent = await send(fetchImpl, `${session.target.origin}/v0/agents${path}`, init);
+  await signOut(fetchImpl, session);
+  if (!sent.ok) return sent;
+  const reply = await replyBody(sent.response);
+  if (sent.response.ok) return { ok: true, body: reply };
+  if (sent.response.status === 401) return { ok: false, error: "refused" };
+  return { ok: false, error: typeof reply.error === "string" ? reply.error : `unexpected_status_${sent.response.status}` };
+}

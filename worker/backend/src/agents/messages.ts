@@ -1,0 +1,135 @@
+import { randomHex } from "../http/passwords";
+import { AGENT_ACTIVE, agentPhones, claimRequest, earlierResult, refused, releaseRequest, withoutDigitRuns, wordsToSpeak, type PersonalAgent, type Refused } from "./grants";
+
+/**
+ * Messages between a personal agent and the household. One for the household waits until the next pick-up of its phone
+ * and is spoken before the phone's own flow; one for the agent waits until the agent asks for it. Nothing here rings.
+ */
+
+export const MESSAGE_TEXT_MAX = 500;
+/** Messages one agent may have waiting on one phone. */
+export const MESSAGES_WAITING_MAX = 5;
+/** Messages spoken at one pick-up, oldest first. The rest wait for the next. */
+export const MESSAGES_PER_PICKUP = 3;
+const INBOX_PAGE = 20;
+
+export interface HouseholdMessage {
+  message_id: string;
+  phone: string;
+  left_at: string;
+  household_speech: string;
+}
+
+export async function leaveMessage(
+  env: Env,
+  agent: PersonalAgent,
+  input: { phone: string; text: string; requestId: string },
+  now = Date.now(),
+): Promise<{ ok: true; messageId: string } | Refused> {
+  const earlier = await earlierResult(env, agent.agentId, input.requestId, now);
+  if (earlier) return madeMessage(earlier);
+  const text = wordsToSpeak(input.text, MESSAGE_TEXT_MAX);
+  if (text === null) return refused("invalid_text", `Text must be 1 to ${MESSAGE_TEXT_MAX} characters of plain words, with no links.`);
+  if (!(await agentPhones(env, agent, now)).some((phone) => phone.kitId === input.phone)) {
+    return refused("phone_not_available", "This agent cannot reach that phone. Use an id from list_phones.");
+  }
+  const messageId = `msg_${randomHex(16)}`;
+  await env.CONFIG_DB.batch([
+    claimRequest(env, agent.agentId, input.requestId, messageId, now),
+    env.CONFIG_DB.prepare(
+      `INSERT INTO agent_message (message_id, agent_id, kit_id, direction, body, created_at)
+       SELECT ?2, ?1, ?3, 'to_household', ?4, ?5
+       WHERE EXISTS (SELECT 1 FROM agent_request WHERE result_id = ?2) AND ${AGENT_ACTIVE}
+         AND (SELECT COUNT(*) FROM agent_message WHERE agent_id = ?1 AND kit_id = ?3 AND direction = 'to_household') < ?6`,
+    ).bind(agent.agentId, messageId, input.phone, text, now, MESSAGES_WAITING_MAX),
+    releaseRequest(env, "agent_message", messageId),
+  ]);
+  // The other copy of this request may have got there first; otherwise nothing holds the id.
+  const made = await earlierResult(env, agent.agentId, input.requestId, now);
+  if (made) return madeMessage(made);
+  return refused("queue_full", `${MESSAGES_WAITING_MAX} messages are already waiting on that phone. They play when someone picks it up.`);
+}
+
+function madeMessage(id: string): { ok: true; messageId: string } | Refused {
+  return id.startsWith("msg_") ? { ok: true, messageId: id } : refused("request_id_used", "That request_id was used for a call. Choose a new one.");
+}
+
+/** Queues an answer to one message the household left, for the phone it came from. */
+export async function replyToMessage(
+  env: Env,
+  agent: PersonalAgent,
+  input: { messageId: string; text: string; requestId: string },
+  now = Date.now(),
+): Promise<{ ok: true; messageId: string } | Refused> {
+  const earlier = await earlierResult(env, agent.agentId, input.requestId, now);
+  if (earlier) return madeMessage(earlier);
+  const row = await env.CONFIG_DB.prepare("SELECT kit_id FROM agent_message WHERE message_id = ? AND agent_id = ? AND direction = 'to_agent'")
+    .bind(input.messageId, agent.agentId)
+    .first<{ kit_id: string }>();
+  if (!row) return refused("message_not_found", "No message with that id. Use one from get_messages.");
+  return leaveMessage(env, agent, { phone: row.kit_id, text: input.text, requestId: input.requestId }, now);
+}
+
+/** What the household left for this agent after `after`, oldest first. Reading one starts its 7 days. */
+export async function readInbox(env: Env, agent: PersonalAgent, after: number, now = Date.now()): Promise<{ messages: HouseholdMessage[]; nextCursor: string }> {
+  const rows = await env.CONFIG_DB.prepare(
+    "SELECT seq, message_id, kit_id, body, created_at FROM agent_message WHERE agent_id = ? AND direction = 'to_agent' AND seq > ? ORDER BY seq LIMIT ?",
+  )
+    .bind(agent.agentId, after, INBOX_PAGE)
+    .all<{ seq: number; message_id: string; kit_id: string; body: string; created_at: number }>();
+  const last = rows.results.at(-1)?.seq ?? after;
+  if (rows.results.length > 0) {
+    await env.CONFIG_DB.prepare("UPDATE agent_message SET read_at = ? WHERE agent_id = ? AND direction = 'to_agent' AND read_at IS NULL AND seq > ? AND seq <= ?")
+      .bind(now, agent.agentId, after, last)
+      .run();
+  }
+  return {
+    messages: rows.results.map((row) => ({
+      message_id: row.message_id,
+      phone: row.kit_id,
+      left_at: new Date(row.created_at).toISOString(),
+      household_speech: row.body,
+    })),
+    nextCursor: String(last),
+  };
+}
+
+/** Puts a household message in an agent's inbox. Only the owner's route calls this until a handset step can record one. */
+export async function addToInbox(env: Env, agentId: string, kitId: string, raw: string, now = Date.now()): Promise<string | null> {
+  const text = wordsToSpeak(raw, MESSAGE_TEXT_MAX);
+  if (text === null) return null;
+  const messageId = `msg_${randomHex(16)}`;
+  await env.CONFIG_DB.prepare("INSERT INTO agent_message (message_id, agent_id, kit_id, direction, body, created_at) VALUES (?, ?, ?, 'to_agent', ?, ?)")
+    .bind(messageId, agentId, kitId, withoutDigitRuns(text), now)
+    .run();
+  return messageId;
+}
+
+export interface WaitingMessage {
+  messageId: string;
+  /** Spoken in order: the Worker's own words naming the agent, then the agent's. */
+  words: [string, string];
+}
+
+/** What to speak at this pick-up. Never throws: a call goes on without its messages. */
+export async function waitingMessages(env: Env, kitId: string): Promise<WaitingMessage[]> {
+  try {
+    const rows = await env.CONFIG_DB.prepare(
+      `SELECT m.message_id, m.body, a.name FROM agent_message m
+       JOIN personal_agent a ON a.agent_id = m.agent_id AND a.revoked_at IS NULL AND a.paused_at IS NULL
+       JOIN personal_agent_phone p ON p.agent_id = m.agent_id AND p.kit_id = m.kit_id
+       JOIN agent_phone_setting s ON s.kit_id = m.kit_id AND s.access <> 'off'
+       WHERE m.kit_id = ? AND m.direction = 'to_household' ORDER BY m.seq LIMIT ?`,
+    )
+      .bind(kitId, MESSAGES_PER_PICKUP)
+      .all<{ message_id: string; body: string; name: string }>();
+    return rows.results.map((row) => ({ messageId: row.message_id, words: [`You have a message from ${row.name}, an AI.`, row.body] }));
+  } catch {
+    return [];
+  }
+}
+
+/** The phone has played these to the end. One cut short by a hang-up is not here, and plays again. */
+export async function messagesPlayed(env: Env, messageIds: readonly string[]): Promise<void> {
+  await env.CONFIG_DB.batch(messageIds.map((id) => env.CONFIG_DB.prepare("DELETE FROM agent_message WHERE message_id = ?").bind(id)));
+}

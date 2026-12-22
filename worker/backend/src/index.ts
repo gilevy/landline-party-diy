@@ -1,6 +1,7 @@
 import { emptySweepBudget, sweepCaptures } from "./capture";
 import { sweepCallLogs } from "./call-log";
 import { handleRequest } from "./http/api";
+import { sweepAgentRecords } from "./agents/grants";
 import { ALARM_CRON, fireDueAlarms } from "./alarms";
 import { deleteExpiredOperationalRecords, recordOperational, retentionCutoff } from "./retention";
 import { deleteExpiredSpeech } from "./speech/tts";
@@ -17,6 +18,8 @@ export default {
     // Every minute: ring the alarms that are due. The daily run below does the retention sweeps.
     if (controller.cron === ALARM_CRON) {
       ctx.waitUntil(fireDueAlarms(env));
+      // Once an hour, here and not below: the daily run has no database requests to spare.
+      if (new Date(controller.scheduledTime).getUTCMinutes() === 0) ctx.waitUntil(sweepAgentRecords(env));
       return;
     }
     ctx.waitUntil(

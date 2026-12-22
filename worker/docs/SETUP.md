@@ -43,7 +43,7 @@ The test Worker serves the operator dashboard itself (`assets` in `wrangler.test
 1. Create the test database and put its id in `wrangler.test.jsonc` (`REPLACE_WITH_TEST_D1_DATABASE_ID`):
    `npx wrangler d1 create yada-diy-test-config`
 2. Replace `<subdomain>` in `OPERATOR_ORIGIN` with the account's workers.dev subdomain.
-3. Apply every pending migration (`backend/migrations/`, currently `0001`–`0021`) to that database:
+3. Apply every pending migration (`backend/migrations/`, currently `0001`–`0022`) to that database:
    `npx wrangler d1 migrations apply yada-diy-test-config --remote -c wrangler.test.jsonc`
    Do this before each deploy, never after. The Worker reads the columns `0008` adds (a group's ring time and
    version), so a Worker deployed ahead of that migration fails every dashboard read until it is applied. Without
@@ -116,6 +116,8 @@ A webhook (Integrations, "Webhook or IFTTT") is an https address and an optional
 A SIP line (Integrations, Advanced) is a line name, a gateway address and token, the SIP server, port, transport, user name, password and an optional caller ID. The gateway token and SIP password are encrypted; the rest are settings bound to them. The gateway address and SIP server must pass the same address rules as a webhook. The check opens one WebSocket to the gateway and exchanges `hello` and `status` as in `docs/sip-gateway-protocol.md`; the SIP password goes only to that gateway. Up to five SIP lines can be set up, each with its own name, gateway and account: the first is stored as `sip`, each one added after it as `sip_<8 hex>` (`POST /v0/integrations/sip/add`; `GET /v0/integrations` lists them under `instances.sip`), and each is checked, changed and removed on its own. No calls run over a SIP line yet; when they do, the call step will name the line it uses.
 
 Alarms (migration 0017; each phone's Alarms tab): an alarm rings one phone at a time in the household time zone (`POST /v0/household/time-zone`, an IANA name; UTC until one is set) on chosen weekdays, or once. Picking up runs the behavior chosen for that alarm, or the phone's own; the phone's assignment does not change. A second cron, `* * * * *`, runs `fireDueAlarms`: each due alarm is claimed by moving its next time on in the same statement that checks it, then offered as an ordinary one-minute ring to that phone only. A phone in a call or offline is not rung, and an alarm more than 10 minutes overdue (the Worker was not running) is marked missed, not rung late. The kit is sent only `ring`. Talk to AI is told the local date and time at the start of every call, including test calls, and the alarm's name when an alarm rang. Routes: `GET`/`POST /v0/alarms`, `POST /v0/alarms/:id`, `POST /v0/alarms/:id/delete`; at most 40 alarms.
+
+Personal agents (migration 0022): your own assistant can leave a message on a phone, or ring one and ask a question, over MCP at `/mcp`. Every phone is closed to agents until you open it. See [AGENT-MCP.md](AGENT-MCP.md).
 
 - `OPERATOR_BOOTSTRAP_TOKEN` — at least 32 bytes of randomness (for example 32 random bytes, hex-encoded). Setup and reset refuse to run with a shorter value (`503 not_configured`).
 - `GEMINI_API_KEY` — **optional**, needed for AI agent calls. Sent only as the `x-goog-api-key` header of the Live connection, never in a URL, never to a kit or a browser.

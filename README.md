@@ -28,6 +28,7 @@ It wouldn't exist without a lot of help from neighbors, good friends, and family
 - **Call flows.** Build a flow for each phone in the dashboard: play a message, ask a question (by voice or keypad), branch, send a text through Twilio, call a webhook, talk to an AI.
 - **Ring groups and alarms.** Ring every idle phone in a group, or set alarms that ring at a set time.
 - **Your own tools.** Through Computer Companion, the AI can trigger actions you've set up from local MCP servers (stdio servers for now). Anything with side effects is PIN-protected by default.
+- **Your own assistant.** Let an MCP client such as Claude Code leave messages on a phone, or ring it and ask one question. New, and not yet tried on a real phone. See [`worker/docs/AGENT-MCP.md`](worker/docs/AGENT-MCP.md).
 - **Recordings and transcripts.** Off by default. You can switch them on per phone, and a daily cleanup deletes them after 30 days.
 - **Rotary dial support** for pulse-dialing phones.
 

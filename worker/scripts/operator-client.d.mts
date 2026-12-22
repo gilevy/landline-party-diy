@@ -30,3 +30,4 @@ type SignedInInput = { workerUrl: string; origin?: string; username: string; pas
 export function listOperators(input: SignedInInput): Promise<{ ok: true; operators: OperatorRow[] } | ClientError>;
 export function addOperator(input: SignedInInput & { newUsername: string; newPassword: string }): Promise<{ ok: true; operator: OperatorRow } | ClientError>;
 export function removeOperator(input: SignedInInput & { targetUsername: string }): Promise<{ ok: true; username: string } | ClientError>;
+export function agentRequest(input: SignedInInput & { path: string; body?: unknown }): Promise<{ ok: true; body: Record<string, unknown> } | ClientError>;

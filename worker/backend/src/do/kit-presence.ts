@@ -12,6 +12,7 @@ import { FIRMWARE_LIMITS, isOrderableFirmwareVersion, isRoomFilter } from "../..
 import { PRODUCT_PROPOSALS } from "../../../shared/contracts/proposals";
 import {
   acceptDeviceSocket,
+  cancelAgentCall,
   cancelDeviceRing,
   emptyLinkMemory,
   endBoundSession,
@@ -270,8 +271,10 @@ export class KitPresence extends DurableObject<Env> {
     peers?: string[],
     groupId?: string,
     alarm?: { alarmId: string; label: string },
+    agentCallId?: string,
   ): Promise<KitRpc> {
     if (!ID.test(ringId) || !Number.isFinite(deadline)) return this.invalid(actingKitId);
+    if (agentCallId !== undefined && (typeof agentCallId !== "string" || !/^acall_[0-9a-f]{32}$/.test(agentCallId))) return this.invalid(actingKitId);
     if (alarm !== undefined && (typeof alarm?.alarmId !== "string" || !/^alm_[0-9a-f]{12}$/.test(alarm.alarmId) || typeof alarm.label !== "string" || alarm.label.length > 160)) {
       return this.invalid(actingKitId);
     }
@@ -281,9 +284,16 @@ export class KitPresence extends DurableObject<Env> {
     }
     const gate = this.gate(actingKitId);
     if (!gate.ok) return unauthorized();
-    const offered = await offerDeviceRing(this.linkHost(), actingKitId, ringId, deadline, peers, groupId, alarm ? { alarmId: alarm.alarmId, label: alarm.label } : undefined);
+    const offered = await offerDeviceRing(this.linkHost(), actingKitId, ringId, deadline, peers, groupId, alarm ? { alarmId: alarm.alarmId, label: alarm.label } : undefined, agentCallId);
     if (!offered.ok) return { ok: false, error: offered.error, state: publicView(offered.state ?? gate.state) };
     return { ok: true, state: publicView(offered.state) };
+  }
+
+  /** Ends one personal agent's call on this phone: its ring, a pick-up in progress, or the live call. Any other call stays. */
+  async agentCancelCall(actingKitId: string, callId: string): Promise<{ ok: boolean }> {
+    if (typeof callId !== "string" || !this.gate(actingKitId).ok) return { ok: false };
+    await cancelAgentCall(this.linkHost(), actingKitId, callId);
+    return { ok: true };
   }
 
   /**
