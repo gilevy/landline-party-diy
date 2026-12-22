@@ -21,9 +21,12 @@ import migration22 from "../backend/migrations/0022_personal_agents.sql?raw";
 import { accepts, answerFrom, askHousehold, readCall, wantsStop, type AgentCallPlan } from "../backend/src/agents/calls";
 import { agentForBearer, asksForSecret, sweepAgentRecords, withinHours, withoutDigitRuns } from "../backend/src/agents/grants";
 import { SPEECH_TAIL_MS } from "../backend/src/do/device-link";
+import { CANNOT_LEAVE, MESSAGE_QUIET_MS } from "../backend/src/agents/handset";
 import worker from "../backend/src/index";
+import { VoiceListener } from "../backend/src/speech/answer";
 import { CSRF_HEADER } from "../shared/contracts/auth";
 import { CONTRACT_REVISION } from "../shared/contracts/version";
+import { validateFlow } from "../shared/schema/flow";
 import { apiTestHooks } from "./hooks";
 
 /* Personal agents: the MCP endpoint and its tokens, the seven tools, the owner's routes, and a whole call on a fake kit. */
@@ -266,8 +269,8 @@ class Phone {
     await pump();
   }
 
-  async dial(digit: string): Promise<void> {
-    this.send({ type: "digit", digit });
+  async dial(digits: string): Promise<void> {
+    for (const digit of digits) this.send({ type: "digit", digit });
     await this.barrier();
     await pump();
   }
@@ -789,6 +792,157 @@ describe("messages", () => {
     expect(await rows()).toEqual({ messages: 0, calls: 1 });
     await sweepAgentRecords(env, Date.now() + 31 * 86_400_000);
     expect(await rows()).toEqual({ messages: 0, calls: 0 });
+  });
+});
+
+/** Gives the phone's own flow these steps, in order from the first. */
+async function setFlow(steps: Record<string, unknown>[]): Promise<void> {
+  const flow = { schemaVersion: "v0", flowId: "flow_agent_first_desk", name: "Desk", revision: 1, entryStepId: steps[0]?.id, steps };
+  expect(validateFlow(flow)).toMatchObject({ ok: true });
+  await env.CONFIG_DB.prepare("UPDATE flow_revision SET definition_json = ? WHERE flow_id = 'flow_agent_first_desk'").bind(JSON.stringify(flow)).run();
+}
+
+const BYE = { id: "say_bye", type: "play", text: "Bye for now.", nextStepId: null };
+const takeMessage = (agentId: string, requirePin: boolean, nextStepId: string | null = "say_bye") => ({ id: "leave_it", type: "agent_message", agentId, requirePin, nextStepId });
+/** Talking for half a second, then quiet for long enough to end a message. */
+const message = () => join(tone([220], 500), new Uint8Array((MESSAGE_QUIET_MS + 200) * 32));
+const inboxOf = async (token: string) => (await tool(token, "get_messages")).data.messages.map((item: { household_speech: string }) => item.household_speech) as string[];
+
+describe("a message left from the phone", () => {
+  // Words already made into speech are not made again: without this, `spoken` misses what an earlier test said.
+  const forgetWords = async () => {
+    const kept = await env.TTS_CACHE.list();
+    await env.TTS_CACHE.delete(kept.objects.map((item) => item.key));
+    spoken = [];
+  };
+  beforeEach(forgetWords);
+
+  afterEach(() => setFlow([{ id: "say_hello", type: "play", text: "The phone's own words.", nextStepId: null }]));
+
+  it("is reached by a key on a menu, says who gets it, and goes to that agent only", async () => {
+    await openPhone();
+    const first = await makeAgent({ name: "Robin's helper" });
+    const second = await makeAgent({ name: "Sam's helper" });
+    await setFlow([
+      { id: "menu", type: "gather", input: "dtmf", maxDigits: 1, timeoutMs: 8000, promptText: "Press 1 or 2.", nextStepId: "pick" },
+      { id: "pick", type: "branch", on: "gather_result", cases: [{ equals: "1", nextStepId: "for_one" }, { equals: "2", nextStepId: "for_two" }], defaultStepId: "say_bye" },
+      { ...takeMessage(first.agentId, false), id: "for_one" },
+      { ...takeMessage(second.agentId, false), id: "for_two" },
+      BYE,
+    ]);
+    phone = await Phone.connect();
+    await phone.pickUp();
+    await phone.heardItAll();
+    await phone.dial("2");
+    await waitFor(() => spoken.some((text) => text.startsWith("Your message goes to Sam's helper, an AI.")), "the prompt");
+    await phone.heardItAll();
+    heard = "Book the vet for Friday, my number is 5550100.";
+    await phone.say(message());
+    await waitFor(() => spoken.includes("Bye for now."), "the rest of the flow");
+    expect(spoken).toContain("Your message is waiting for Sam's helper.");
+    expect(await inboxOf(second.token)).toEqual(["Book the vet for Friday, my number is [digits removed]."]);
+    expect(await inboxOf(first.token)).toEqual([]);
+  });
+
+  it("asks for the PIN when the step says so, gives another try, and tells the PIN to nobody", async () => {
+    await env.COMPANIONS.getByName("household").setPin(PIN);
+    await openPhone();
+    const { agentId, token } = await makeAgent();
+    await setFlow([takeMessage(agentId, true, null)]);
+    phone = await Phone.connect();
+    await phone.pickUp();
+    expect(spoken).toEqual(["To leave a message for Robin's helper, dial your PIN."]);
+    await phone.heardItAll();
+    await phone.dial("11111");
+    await waitFor(() => spoken.includes("That PIN isn't right. Try again."), "another try");
+    await phone.heardItAll();
+    await phone.dial(PIN);
+    await waitFor(() => spoken.some((text) => text.startsWith("Your message goes to")), "the prompt");
+    await phone.heardItAll();
+    // Not kept with the call's answers, which a webhook step would send on.
+    await runInDurableObject(env.KIT_PRESENCE.getByName(KIT), (instance) => {
+      expect((instance as unknown as { link: { answers: unknown[] } }).link.answers).toEqual([]);
+    });
+    heard = "Call the plumber.";
+    await phone.say(message());
+    await waitFor(() => spoken.includes("Your message is waiting for Robin's helper."), "the message to be taken");
+    expect(await inboxOf(token)).toEqual(["Call the plumber."]);
+  });
+
+  it("takes no message after three wrong PINs, and goes on with the call", async () => {
+    const room = env.COMPANIONS.getByName("household");
+    await room.setPin(PIN);
+    // Earlier wrong tries in this file count toward the lockout: start clean.
+    await runInDurableObject(room, (_instance, state) => state.storage.kv.delete("attempts"));
+    await openPhone();
+    const { agentId, token } = await makeAgent();
+    await setFlow([takeMessage(agentId, true), BYE]);
+    phone = await Phone.connect();
+    await phone.pickUp();
+    for (let tries = 1; tries <= 3; tries += 1) {
+      await forgetWords();
+      await phone.heardItAll();
+      await phone.dial("22222");
+      if (tries < 3) await waitFor(() => spoken.includes("That PIN isn't right. Try again."), "another try");
+    }
+    await waitFor(() => spoken.includes("Bye for now."), "the rest of the flow");
+    expect(spoken).toContain("No message was left.");
+    expect(await inboxOf(token)).toEqual([]);
+  });
+
+  it("still sends what was said when the caller hangs up straight after it", async () => {
+    await openPhone();
+    const { agentId, token } = await makeAgent();
+    await setFlow([takeMessage(agentId, false, null)]);
+    phone = await Phone.connect();
+    await phone.pickUp();
+    await phone.heardItAll();
+    heard = "Order more coffee.";
+    await phone.say(tone([220], 500));
+    await phone.hangUp();
+    await waitFor(async () => (await inboxOf(token)).length > 0, "the message");
+    expect(await inboxOf(token)).toEqual(["Order more coffee."]);
+  });
+
+  it("apologizes and goes on when the agent is paused, or this phone is closed to it, or no words were caught", async () => {
+    const { agentId, token } = await makeAgent();
+    await setFlow([takeMessage(agentId, false), BYE]);
+    phone = await Phone.connect();
+    await phone.pickUp();
+    await waitFor(() => spoken.includes("Bye for now."), "the rest of the flow");
+    expect(spoken).toEqual([CANNOT_LEAVE, "Bye for now."]);
+    await phone.hangUp();
+    await openPhone();
+    await post(`/v0/agents/${agentId}/pause`, {});
+    await forgetWords();
+    await phone.pickUp();
+    await waitFor(() => spoken.includes("Bye for now."), "the rest of the flow");
+    expect(spoken).toEqual([CANNOT_LEAVE, "Bye for now."]);
+    await phone.hangUp();
+    await post(`/v0/agents/${agentId}/resume`, {});
+    await phone.pickUp();
+    await phone.heardItAll();
+    heard = "";
+    await phone.say(message());
+    await waitFor(() => spoken.includes("Sorry, I didn't get that. No message was left."), "the apology");
+    expect(await inboxOf(token)).toEqual([]);
+  });
+
+  it("does not wait a whole minute for someone who says nothing, and lets a talker pause", () => {
+    const listener = new VoiceListener(60_000, 3_000, 10_000);
+    expect(listener.push(new Uint8Array(9_900 * 32))).toBe(false);
+    expect(listener.push(new Uint8Array(200 * 32))).toBe(true);
+    expect(listener.heard()).toBe(false);
+    const talking = new VoiceListener(60_000, 3_000, 10_000);
+    expect(talking.push(join(tone([220], 500), new Uint8Array(2_500 * 32), tone([220], 500)))).toBe(false);
+    expect(talking.push(new Uint8Array(3_100 * 32))).toBe(true);
+  });
+
+  it("is saved only with an agent's id and a PIN switch", () => {
+    const flow = (step: Record<string, unknown>) => validateFlow({ schemaVersion: "v0", flowId: "flow_a", name: "A", revision: 1, entryStepId: "leave_it", steps: [step] });
+    const good = takeMessage(`agt_${"0".repeat(16)}`, true, null);
+    expect(flow(good).ok).toBe(true);
+    for (const bad of [{ ...good, agentId: "robin" }, { ...good, requirePin: "yes" }, { ...good, token: "x" }]) expect(flow(bad).ok).toBe(false);
   });
 });
 

@@ -2,7 +2,7 @@ import type { AiVoiceId } from "./integrations";
 
 export const FLOW_SCHEMA_VERSION = "v0" as const;
 
-export const STEP_TYPES = ["play", "gather", "branch", "dial", "hangup", "agent", "text", "webhook", "calendar"] as const;
+export const STEP_TYPES = ["play", "gather", "branch", "dial", "hangup", "agent", "text", "webhook", "calendar", "agent_message"] as const;
 export type StepType = (typeof STEP_TYPES)[number];
 
 /** Schema exists. Bootstrap does not execute any step as a successful flow action. */
@@ -21,6 +21,8 @@ export const STEP_EXECUTION = {
   webhook: "runs_beside_agent",
   /** Runs today before Talk to AI or the end: read out by the Worker, or handed to Talk to AI. Needs Google Calendar. */
   calendar: "runs_before_agent",
+  /** Runs today before Talk to AI or the end: records a message for a personal agent. Needs speech on the Worker. */
+  agent_message: "runs_before_agent",
 } as const;
 
 /** Typed speech limits (R7). Text is trimmed, 1..500 characters, and carries no control characters. */
@@ -188,7 +190,7 @@ export interface WebhookStep {
   nextStepId: string | null;
 }
 
-export type FlowStep = PlayStep | GatherStep | BranchStep | DialStep | HangupStep | AgentStep | TextStep | WebhookStep | CalendarStep;
+export type FlowStep = PlayStep | GatherStep | BranchStep | DialStep | HangupStep | AgentStep | TextStep | WebhookStep | CalendarStep | AgentMessageStep;
 /** How many days a Read my calendar step covers, starting today in the household time zone. */
 export const CALENDAR_DAY_LIMITS = { min: 1, max: 7 } as const;
 /** A Google Calendar id: "primary", or an address such as `abc123@group.calendar.google.com`. */
@@ -218,6 +220,23 @@ export interface CalendarStep {
   nextStepId: string | null;
 }
 
+/** A personal agent's id, as `/v0/agents` gives it. */
+export const AGENT_ID_PATTERN = /^agt_[0-9a-f]{16}$/;
+
+/**
+ * Leave a message for an agent: the Worker says who the message is for, listens, and puts the words in that personal
+ * agent's inbox, which the agent reads over MCP. With `requirePin` the caller dials the household PIN first (the one
+ * Computer Companion uses); the Worker checks it and the agent never sees it. An agent that cannot take messages from
+ * this phone is said to be unavailable, and the call goes on.
+ */
+export interface AgentMessageStep {
+  id: string;
+  label?: string;
+  type: "agent_message";
+  agentId: string;
+  requirePin: boolean;
+  nextStepId: string | null;
+}
 
 export interface FlowRevision {
   schemaVersion: typeof FLOW_SCHEMA_VERSION;

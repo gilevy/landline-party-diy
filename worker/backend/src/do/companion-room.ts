@@ -111,6 +111,11 @@ export class CompanionRoom extends DurableObject<Env> {
     return { status: "verified", signature };
   }
 
+  /** Checks the household PIN for something other than a computer action. Shares the failed-check count and lockout. */
+  async checkPin(pin: string): Promise<string> {
+    return (await this.verifyPin(pin, "")).status;
+  }
+
   async invoke(ref: string, label: string, pin: string | null) {
     if (pin !== null) {
       const verification = await this.verifyPin(pin, ref);

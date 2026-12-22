@@ -1,10 +1,11 @@
-import type { AgentStep, CalendarStep, FlowRevision, FlowStep, GatherStep, PlayStep, TextStep, WebhookStep } from "../../shared/contracts/flow";
+import type { AgentMessageStep, AgentStep, CalendarStep, FlowRevision, FlowStep, GatherStep, PlayStep, TextStep, WebhookStep } from "../../shared/contracts/flow";
 import { FLOW_LIMITS } from "../../shared/schema/flow";
 
 /**
  * The step runner's walk. From one step, it follows `nextStepId` through the steps that need nothing from the caller:
  * Send a text, Send to a webhook, Say a message with typed words, and Read my calendar. It stops at Talk to AI, which the call then
- * runs; at Ask a question, where the Worker listens for an answer and then walks on from the step after it; or at the
+ * runs; at Ask a question, where the Worker listens for an answer and then walks on from the step after it; at Leave a
+ * message for an agent, where it takes the message and walks on the same way; or at the
  * end of the flow (no next step, or Hang up). A Branch on the answer goes the way the last answer says. Any other step
  * type, a Say a message that plays a recording among them, stops the walk as `unsupported`, because the Worker does
  * not run it yet. A text, webhook or Say a message step reached twice in a call, or any step reached more than
@@ -16,6 +17,7 @@ import { FLOW_LIMITS } from "../../shared/schema/flow";
 export type WalkStop =
   | { kind: "agent"; step: AgentStep }
   | { kind: "gather"; step: GatherStep }
+  | { kind: "agent_message"; step: AgentMessageStep }
   | { kind: "end" }
   | { kind: "unsupported"; step: FlowStep }
   | { kind: "loop" };
@@ -105,6 +107,7 @@ export function walkFrom(
       continue;
     }
     if (step.type === "gather") return done({ kind: "gather", step });
+    if (step.type === "agent_message") return done({ kind: "agent_message", step });
     if (step.type === "agent") return done({ kind: "agent", step });
     if (step.type === "hangup") return done({ kind: "end" });
     return done({ kind: "unsupported", step });

@@ -1,4 +1,4 @@
-import { CalendarDays, MessageSquare, MessageSquareText, Phone, PhoneOff, Split, Volume2, Grid3x3, Webhook, type LucideIcon } from "lucide-react";
+import { CalendarDays, MessageSquare, MessageSquareText, Phone, PhoneOff, Split, Voicemail, Volume2, Grid3x3, Webhook, type LucideIcon } from "lucide-react";
 import { Link } from "react-router";
 import { STEP_EXECUTION, STEP_TYPES, type FlowStep, type StepType } from "../../../shared/contracts/index";
 import { V1_READ_ONLY_PROPOSAL } from "../../../shared/contracts/proposals";
@@ -37,6 +37,7 @@ export const STEP_KIND: Record<StepType, string> = {
   text: "Send a text",
   webhook: "Send to a webhook",
   calendar: "Read my calendar",
+  agent_message: "Leave a message for an agent",
 };
 
 const STEP_ICON: Record<StepType, LucideIcon> = {
@@ -49,6 +50,7 @@ const STEP_ICON: Record<StepType, LucideIcon> = {
   text: MessageSquareText,
   webhook: Webhook,
   calendar: CalendarDays,
+  agent_message: Voicemail,
 };
 
 /** The host of a web address, for display: the rest of it can hold a key. */
@@ -96,6 +98,8 @@ function stepDetail(step: FlowStep) {
       const which = step.events === "next" ? `the next event ${step.days === 1 ? "today" : `in ${span}`}` : `the events ${span === "today" ? "today" : `for ${span}`}`;
       return step.deliver === "ai" ? `Gives Talk to AI ${which} from Google Calendar.` : `Reads out ${which} from Google Calendar.`;
     }
+    case "agent_message":
+      return `Takes a spoken message for a personal agent${step.requirePin ? ", after the PIN" : ""}.`;
   }
 }
 
@@ -182,6 +186,7 @@ const V1_EDITS: Record<StepType, string> = {
   text: "added, changed and removed under Texts on the flow page",
   webhook: "added, changed and removed under Spoken message on the flow page",
   calendar: "added, changed and removed under Spoken message on the flow page",
+  agent_message: "added, changed and removed under Keypad menu on the flow page",
 };
 
 const READ_ONLY_COPY: Record<(typeof V1_READ_ONLY_PROPOSAL)[number], string> = {

@@ -69,7 +69,7 @@ describe("flow schema", () => {
     if (!result.ok) return;
     expect([...result.flow.steps.map((step) => step.type)].sort()).toEqual([...STEP_TYPES].sort());
     for (const type of STEP_TYPES) {
-      const runs = type === "text" || type === "webhook" ? "runs_beside_agent" : type === "gather" || type === "branch" || type === "calendar" ? "runs_before_agent" : "schema_only";
+      const runs = type === "text" || type === "webhook" ? "runs_beside_agent" : type === "gather" || type === "branch" || type === "calendar" || type === "agent_message" ? "runs_before_agent" : "schema_only";
       expect(STEP_EXECUTION[type]).toBe(runs);
     }
   });

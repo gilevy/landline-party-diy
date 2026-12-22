@@ -4,6 +4,7 @@ import { checkAddress } from "./address";
 import { isVoiceOf } from "../contracts/ai-voices";
 import { isAiVoiceId, type AiVoiceId } from "../contracts/integrations";
 import {
+  AGENT_ID_PATTERN,
   CALENDAR_DAY_LIMITS,
   CALENDAR_DETAILS,
   CALENDAR_ID_PATTERN,
@@ -293,6 +294,7 @@ function nextIds(step: FlowStep): string[] {
     case "text":
     case "webhook":
     case "calendar":
+    case "agent_message":
       return step.nextStepId ? [step.nextStepId] : [];
     case "hangup":
       return [];
@@ -356,6 +358,8 @@ function parseTypedStep(
       return parseWebhook(raw);
     case "calendar":
       return parseCalendar(raw);
+    case "agent_message":
+      return parseAgentMessage(raw);
     default:
       return { ok: false, code: "unknown_step_type" };
   }
@@ -544,6 +548,16 @@ function parseCalendar(raw: Record<string, unknown>): { ok: true; step: FlowStep
     ok: true,
     step: { id: raw.id as string, type: "calendar", calendarId: raw.calendarId, days: raw.days, events: raw.events, details, deliver: raw.deliver, nextStepId },
   };
+}
+
+function parseAgentMessage(raw: Record<string, unknown>): { ok: true; step: FlowStep } | { ok: false; code: FlowError["code"] } {
+  if (!exactKeys(raw, ["id", "type", "agentId", "requirePin", "nextStepId"])) return { ok: false, code: "invalid_flow" };
+  if (typeof raw.agentId !== "string" || !AGENT_ID_PATTERN.test(raw.agentId) || typeof raw.requirePin !== "boolean") {
+    return { ok: false, code: "invalid_flow" };
+  }
+  const nextStepId = optionalStepId(raw.nextStepId);
+  if (nextStepId === undefined) return { ok: false, code: "invalid_id" };
+  return { ok: true, step: { id: raw.id as string, type: "agent_message", agentId: raw.agentId, requirePin: raw.requirePin, nextStepId } };
 }
 
 function parseHangup(raw: Record<string, unknown>): { ok: true; step: FlowStep } | { ok: false; code: FlowError["code"] } {

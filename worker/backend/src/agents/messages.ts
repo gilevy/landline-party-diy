@@ -1,4 +1,5 @@
 import { randomHex } from "../http/passwords";
+import { ANSWER_TEXT_MAX, tidyTranscript } from "../speech/answer";
 import { AGENT_ACTIVE, agentPhones, claimRequest, earlierResult, refused, releaseRequest, withoutDigitRuns, wordsToSpeak, type PersonalAgent, type Refused } from "./grants";
 
 /**
@@ -94,15 +95,21 @@ export async function readInbox(env: Env, agent: PersonalAgent, after: number, n
   };
 }
 
-/** Puts a household message in an agent's inbox. Only the owner's route calls this until a handset step can record one. */
+/**
+ * Puts a household message in an agent's inbox: what someone said on a phone (agents/handset.ts), or the owner's own
+ * words from their route. Null when the words are empty or too long, or the agent was revoked meanwhile.
+ */
 export async function addToInbox(env: Env, agentId: string, kitId: string, raw: string, now = Date.now()): Promise<string | null> {
-  const text = wordsToSpeak(raw, MESSAGE_TEXT_MAX);
-  if (text === null) return null;
+  const text = tidyTranscript(raw);
+  if (text === null || [...raw.trim()].length > ANSWER_TEXT_MAX) return null;
   const messageId = `msg_${randomHex(16)}`;
-  await env.CONFIG_DB.prepare("INSERT INTO agent_message (message_id, agent_id, kit_id, direction, body, created_at) VALUES (?, ?, ?, 'to_agent', ?, ?)")
+  const added = await env.CONFIG_DB.prepare(
+    `INSERT INTO agent_message (message_id, agent_id, kit_id, direction, body, created_at)
+     SELECT ?1, ?2, ?3, 'to_agent', ?4, ?5 WHERE EXISTS (SELECT 1 FROM personal_agent WHERE agent_id = ?2 AND revoked_at IS NULL)`,
+  )
     .bind(messageId, agentId, kitId, withoutDigitRuns(text), now)
     .run();
-  return messageId;
+  return (added.meta.changes ?? 0) === 1 ? messageId : null;
 }
 
 export interface WaitingMessage {

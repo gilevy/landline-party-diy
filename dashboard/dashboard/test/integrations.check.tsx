@@ -136,6 +136,16 @@ function fakeWorker(initial: IntegrationStatus["state"] = "not_set_up", checkRes
       });
       return reply(200, { integration: twilio });
     }
+    if (method === "GET" && path === "/v0/companions") return reply(200, { devices: [], pinConfigured: false });
+    if (method === "GET" && path === "/v0/agents") {
+      return reply(200, {
+        agents: [
+          { agentId: "agt_00000000000000a1", name: "Robin's helper", state: "active", kitIds: ["kit_desk"], scopes: ["messages", "ring"] },
+          { agentId: "agt_00000000000000a2", name: "Sam's helper", state: "active", kitIds: ["kit_other"], scopes: ["messages"] },
+        ],
+        phones: [{ kitId: "kit_desk", access: "messages" }],
+      });
+    }
     if (method === "GET" && path === "/v0/alarms") return reply(200, { alarms, timeZone });
     if (method === "POST" && path === "/v0/household/time-zone") {
       timeZone = String((body as { timeZone: string }).timeZone);
@@ -502,6 +512,43 @@ describe("Send a text steps", () => {
     expect(within(map).getByRole("button", { name: "Add a text after the call" })).toBeEnabled();
   });
 
+  it("builds a keypad menu: one key sends a webhook, another takes a message for an agent, behind the PIN", async () => {
+    const worker = fakeWorker();
+    renderAt(await livePort(worker), "/phones/kit_desk/flow", 0, undefined, LIVE);
+    const map = await callMap();
+    const user = userEvent.setup();
+    await addStep(user, map, /^Keypad menu/);
+    const menu = within(within(map).getByRole("group", { name: "Change keypad menu" }));
+    await user.type(menu.getByLabelText("What the phone says"), "Press 1 for my assistant, or 2 to leave it a message.");
+    await user.type(menu.getByLabelText("Address"), "https://hooks.example.com/start");
+    await user.click(menu.getByRole("button", { name: "Add a key" }));
+    const second = within(menu.getByRole("group", { name: "Key 2" }));
+    await user.selectOptions(second.getByLabelText("What it does"), "message");
+    await user.click(saveButton(map));
+    expect(await within(map).findByText("Key 2: choose which agent the message is for.")).toBeInTheDocument();
+    // An agent this phone cannot use, and a PIN nobody has set, are pointed out before anyone picks up.
+    await user.selectOptions(second.getByLabelText("Agent"), "Sam's helper");
+    expect(second.getByText("Sam's helper isn't allowed to take messages from this phone.")).toBeInTheDocument();
+    await user.selectOptions(second.getByLabelText("Agent"), "Robin's helper");
+    expect(second.getByLabelText("Ask for the PIN first")).not.toBeChecked();
+    await user.click(second.getByLabelText("Ask for the PIN first"));
+    expect(second.getByText(/^No PIN is set yet/)).toBeInTheDocument();
+    expect(within(map).getByText("1: webhook to hooks.example.com · 2: message for Robin's helper, with the PIN")).toBeInTheDocument();
+    await user.click(saveButton(map));
+    expect(await within(map).findByText("Saved. It applies from the next call.")).toBeInTheDocument();
+    expect(worker.flow().steps).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ id: "menu_1", type: "gather", maxDigits: 1, nextStepId: "menu_pick_1" }),
+        expect.objectContaining({ type: "branch", cases: [{ equals: "1", nextStepId: "menu_key_1_1" }, { equals: "2", nextStepId: "menu_key_2_1" }], defaultStepId: "agent_entry" }),
+        { id: "menu_key_1_1", type: "webhook", address: "https://hooks.example.com/start", nextStepId: "agent_entry" },
+        { id: "menu_key_2_1", type: "agent_message", agentId: "agt_00000000000000a1", requirePin: true, nextStepId: "agent_entry" },
+      ]),
+    );
+    // Read back from the saved flow, not from what was typed.
+    await waitFor(() => expect(saveButton(map)).toHaveTextContent("Saved"));
+    expect(within(map).getByText("“Press 1 for my assistant, or 2 to leave it a message.”")).toBeInTheDocument();
+  });
+
   it("asks a keypad question, sends the answer to a typed webhook address, and thanks the caller", async () => {
     const worker = fakeWorker();
     renderAt(await livePort(worker), "/phones/kit_desk/flow", 0, undefined, LIVE);
@@ -651,7 +698,7 @@ describe("Send a text steps", () => {
       question: null,
       webhooks: [],
       thanks: [],
-      calendar: null,
+      calendar: null, menu: null,
       before: [],
       after: [{ to: "+15550100199", text: "Ended." }],
     });

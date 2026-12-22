@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { FlowStep } from "../../shared/contracts/index";
 import { validateFlow } from "../../shared/schema/flow";
-import { readFlowTexts, withFlowTexts } from "../src/port/flow-texts";
+import { flowTextsCoverAll, readFlowTexts, withFlowTexts } from "../src/port/flow-texts";
 
 /* The Texts editor's one shape: Send a text steps chained before and after the call's Talk to AI step. */
 
@@ -12,7 +12,7 @@ const GRANDMA = "+15550100199";
 
 describe("flow texts", () => {
   it("reads none from a flow that opens on Talk to AI", () => {
-    expect(readFlowTexts(base)).toEqual({ agentId: "agent_entry", ai: true, says: [], calendar: null, question: null, webhooks: [], thanks: [], before: [], after: [] });
+    expect(readFlowTexts(base)).toEqual({ agentId: "agent_entry", ai: true, says: [], calendar: null, menu: null, question: null, webhooks: [], thanks: [], before: [], after: [] });
   });
 
   it("chains texts on either side of the AI and keeps what came after", () => {
@@ -35,7 +35,7 @@ describe("flow texts", () => {
       agentId: "agent_entry",
       ai: true,
       says: [],
-      calendar: null,
+      calendar: null, menu: null,
       question: null,
       webhooks: [],
       thanks: [],
@@ -93,7 +93,7 @@ describe("flow texts", () => {
       agentId: "agent_entry",
       ai: false,
       says: ["Good morning!", "Time for school."],
-      calendar: null,
+      calendar: null, menu: null,
       question: null,
       webhooks: [],
       thanks: [],
@@ -124,7 +124,7 @@ describe("flow texts", () => {
 
   it("reads and changes a flow with no Talk to AI at all, and cannot switch an AI on there", () => {
     const words = { ...base, entryStepId: "say_1", steps: [{ id: "say_1", type: "play", text: "Hello", nextStepId: "bye" } as FlowStep, BYE] };
-    expect(readFlowTexts(words)).toEqual({ agentId: null, ai: false, says: ["Hello"], calendar: null, question: null, webhooks: [], thanks: [], before: [], after: [] });
+    expect(readFlowTexts(words)).toEqual({ agentId: null, ai: false, says: ["Hello"], calendar: null, menu: null, question: null, webhooks: [], thanks: [], before: [], after: [] });
     const changed = withFlowTexts(words, { before: [], after: [], says: ["Goodbye"] })!;
     expect(changed.entryStepId).toBe("say_before_1");
     expect(changed.steps).toEqual([{ id: "say_before_1", type: "play", text: "Goodbye", nextStepId: "bye" }, BYE]);
@@ -153,7 +153,7 @@ describe("flow texts", () => {
     // A calendar alone, with no words, is a call too: an alarm that reads your day and hangs up.
     const alone = withFlowTexts(off, { before: [], after: [], says: [] })!;
     expect(alone.entryStepId).toBe("calendar_before_1");
-    const removed = withFlowTexts(alone, { before: [], after: [], calendar: null, ai: true })!;
+    const removed = withFlowTexts(alone, { before: [], after: [], calendar: null, menu: null, ai: true })!;
     expect(removed.steps.some((step) => step.type === "calendar")).toBe(false);
     expect(removed.entryStepId).toBe("agent_entry");
   });
@@ -182,7 +182,7 @@ describe("flow texts", () => {
       agentId: null,
       ai: false,
       says: ["Hi"],
-      calendar: null,
+      calendar: null, menu: null,
       question,
       webhooks: ["https://maker.ifttt.com/trigger/workout/json/with/key/abc"],
       thanks: ["Thanks!"],
@@ -244,5 +244,33 @@ describe("flow texts", () => {
     // Without the question, the webhooks follow the calendar, and the shape still reads back.
     const plain = withFlowTexts(both, { before: [], after: [], question: null })!;
     expect(readFlowTexts(plain)).toMatchObject({ calendar, question: null, webhooks: ["https://hooks.example.com/a"] });
+  });
+
+  it("puts a keypad menu last before the AI or the end, reads it back, and removes it", () => {
+    const menu = {
+      prompt: "Press 1 or 2.",
+      waitSeconds: 8,
+      keys: [
+        { key: "1", action: { does: "webhook" as const, address: "https://hooks.example.com/one" } },
+        { key: "2", action: { does: "message" as const, agentId: `agt_${"0".repeat(16)}`, requirePin: true } },
+        { key: "3", action: { does: "say" as const, text: "Three." } },
+      ],
+    };
+    const question = { label: "", prompt: "How are you?", input: "speech" as const, maxDigits: 1, waitSeconds: 10 };
+    const made = withFlowTexts(base, { before: [], after: [], question, menu })!;
+    expect(validateFlow({ schemaVersion: "v0", flowId: "flow_a", name: "A", revision: 1, ...made })).toMatchObject({ ok: true });
+    expect(readFlowTexts(made)).toMatchObject({ question, menu, ai: true });
+    expect(flowTextsCoverAll(made)).toBe(true);
+    const branch = made.steps.find((step) => step.type === "branch")!;
+    expect(branch).toMatchObject({ defaultStepId: "agent_entry" });
+    // Every key's step goes on where no key goes on, and so does the end when the AI is switched off.
+    const off = withFlowTexts(made, { before: [], after: [], ai: false })!;
+    expect(readFlowTexts(off)).toMatchObject({ menu, ai: false });
+    expect(off.steps.filter((step) => step.id.startsWith("menu_key_")).map((step) => "nextStepId" in step && step.nextStepId)).toEqual(["hang_end_1", "hang_end_1", "hang_end_1"]);
+    const gone = withFlowTexts(off, { before: [], after: [], menu: null, question: null, ai: true })!;
+    expect(gone.steps).toHaveLength(base.steps.length);
+    // A key that goes its own way is not a menu this editor can draw.
+    const stray = { ...made, steps: made.steps.map((step) => (step.id === "menu_key_3_1" ? { ...step, nextStepId: null } : step)) } as typeof made;
+    expect(readFlowTexts(stray)).toBeNull();
   });
 });

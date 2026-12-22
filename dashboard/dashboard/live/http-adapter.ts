@@ -27,6 +27,8 @@ import type {
   AssignFlowResult,
   CompanionApi,
   CompanionDevice,
+  PersonalAgentRow,
+  PersonalAgentsResult,
   DashboardPort,
   DashboardSnapshot,
   DiscardDraftResult,
@@ -1831,6 +1833,24 @@ export class WorkerHttpAdapter implements DashboardPort {
     },
   };
 
+  /** `GET /v0/agents`, with whether the household PIN is set. An older Worker without the route answers 404. */
+  async listPersonalAgents(): Promise<PersonalAgentsResult> {
+    const reply = await this.call("GET", "/v0/agents");
+    if (reply.status !== 200 || !Array.isArray(reply.body.agents) || !Array.isArray(reply.body.phones)) return { ok: false, message: this.failureText(reply) };
+    const pinSet = await this.companions.list().then(
+      (result) => result.pinConfigured,
+      () => null,
+    );
+    const agents = reply.body.agents as { agentId: string; name: string; state: PersonalAgentRow["state"]; kitIds: string[]; scopes: string[] }[];
+    const phones = reply.body.phones as { kitId: string; access: string }[];
+    return {
+      ok: true,
+      agents: agents.map(({ agentId, name, state, kitIds, scopes }) => ({ agentId, name, state, kitIds, messages: scopes.includes("messages") })),
+      openKitIds: phones.filter((phone) => phone.access !== "off").map((phone) => phone.kitId),
+      pinSet,
+    };
+  }
+
   /** `GET /v0/integrations`. An older Worker without the route answers 404, and the page shows the catalog only. */
   async listIntegrations(): Promise<IntegrationListResult> {
     const reply = await this.call("GET", "/v0/integrations");
@@ -1945,6 +1965,7 @@ export class WorkerHttpAdapter implements DashboardPort {
       ...(input.webhooks !== undefined ? { webhooks: input.webhooks } : {}),
       ...(input.thanks !== undefined ? { thanks: input.thanks } : {}),
       ...(input.calendar !== undefined ? { calendar: input.calendar } : {}),
+      ...(input.menu !== undefined ? { menu: input.menu } : {}),
     });
     if (!next) return { ok: false, message: "This flow is not a shape the dashboard can change here: words and texts go before Talk to AI or before the call hangs up. Nothing was saved." };
     const prompted = input.agentPrompt === undefined ? next : withAgentPrompt(next, input.agentPrompt);

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useBlocker, useNavigate } from "react-router";
-import { Bell, CalendarDays, CircleHelp, MessageSquare, PhoneOff, Plus, Sparkles, Volume2, Webhook } from "lucide-react";
+import { Bell, CalendarDays, CircleHelp, Grid3x3, MessageSquare, PhoneOff, Plus, Sparkles, Volume2, Webhook } from "lucide-react";
 import { stepAgent } from "../../../shared/contracts/ai-voices";
 import { CALENDAR_DETAILS, type CalendarDetail } from "../../../shared/contracts/flow";
 import { integrationById, type IntegrationStatus } from "../../../shared/contracts/integrations";
@@ -12,6 +12,8 @@ import {
   blockName,
   changeCount,
   LABEL_MAX,
+  MENU_KEYS,
+  NEW_ACTION,
   planProblem,
   sameBlock,
   SAY_MAX,
@@ -30,9 +32,10 @@ import {
   type CallPlan,
 } from "@/port/call-map";
 import { definitionForFork, forkName } from "@/port/flow-share";
-import { flowTextsCoverAll, readFlowTexts, withAgentPrompt, withFlowTexts, type CalendarSettings, type FlowQuestion, type FlowText } from "@/port/flow-texts";
-import type { AlarmRow, FlowRevision, KitRow } from "@/port/types";
+import { flowTextsCoverAll, readFlowTexts, withAgentPrompt, withFlowTexts, type CalendarSettings, type FlowMenu, type FlowQuestion, type FlowText, type MenuAction } from "@/port/flow-texts";
+import type { AlarmRow, FlowRevision, KitRow, PersonalAgentsResult } from "@/port/types";
 import { setUnsavedFlowChanges } from "@/port/unsaved-flow";
+import { AgentMessageFields, messageBlocked } from "./agent-message";
 import { WhoGetsDialog } from "./who-gets";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from "./ui/dialog";
@@ -117,6 +120,7 @@ const ICON: Record<BlockRef["kind"], ReactNode> = {
   calendar: <CalendarDays aria-hidden="true" />,
   question: <CircleHelp aria-hidden="true" />,
   webhook: <Webhook aria-hidden="true" />,
+  menu: <Grid3x3 aria-hidden="true" />,
   then: <Sparkles aria-hidden="true" />,
 };
 
@@ -169,6 +173,7 @@ export function CallMap({
   const [confirming, setConfirming] = useState(false);
   const [statuses, setStatuses] = useState<Statuses>(null);
   const [alarms, setAlarms] = useState<AlarmRow[] | null>(null);
+  const [agents, setAgents] = useState<PersonalAgentsResult | null>(null);
   const [ring, setRing] = useState<{ busy: boolean; result: { ok: boolean; message: string } | null }>({ busy: false, result: null });
 
   const count = base && plan ? changeCount(base, plan) : 0;
@@ -215,6 +220,14 @@ export function CallMap({
         .listAlarms()
         .then((result) => {
           if (live && result.ok) setAlarms(result.alarms);
+        })
+        .catch(() => undefined);
+    }
+    if (port.listPersonalAgents) {
+      void port
+        .listPersonalAgents()
+        .then((result) => {
+          if (live) setAgents(result);
         })
         .catch(() => undefined);
     }
@@ -431,10 +444,12 @@ export function CallMap({
     moveSay,
     ids,
     aiSettingsTo,
+    agents,
+    kitId: phone.kitId,
     agentId: hasAgent && agentStep ? agentStep.id : null,
     onFlashEnd: () => setFlash(null),
   };
-  const emptyCall = plan.before.length === 0 && plan.says.length === 0 && !plan.calendar && !plan.question && plan.webhooks.length === 0;
+  const emptyCall = plan.before.length === 0 && plan.says.length === 0 && !plan.calendar && !plan.question && !plan.menu && plan.webhooks.length === 0;
   const ringLine = ring.result
     ? `${ring.result.message}${ring.result.ok ? ` Picking up runs the saved flow${dirty ? ", not your unsaved changes" : ""}.` : ""}`
     : dirty
@@ -576,6 +591,12 @@ export function CallMap({
             <Wire />
           </Frag>
         ))}
+        {plan.menu ? (
+          <>
+            {block({ kind: "menu" })}
+            <Wire />
+          </>
+        ) : null}
         <li className="cm-then-label" aria-hidden="true">
           Then
         </li>
@@ -701,15 +722,6 @@ function AddMenu({ plan, hasAgent, onPick, onClose }: { plan: CallPlan; hasAgent
       <ul>{groups.heard.map(row)}</ul>
       <p className="cm-kicker">Silent</p>
       <ul>{groups.silent.map(row)}</ul>
-      <p className="cm-kicker">Coming soon</p>
-      <ul>
-        <li>
-          <button type="button" className="cm-add-row" disabled>
-            <strong>Keypad menu</strong>
-            <span className="hint">Press a key to go different ways</span>
-          </button>
-        </li>
-      </ul>
     </div>
   );
 }
@@ -725,6 +737,9 @@ interface BlockProps {
   aiSettingsTo: string | null;
   /** The Talk to AI step's id, so the AI settings page can hand focus back to the Then block. */
   agentId: string | null;
+  /** The personal agents a menu key can take a message for, once read, and the phone this map is of. */
+  agents: PersonalAgentsResult | null;
+  kitId: string;
   extra?: ReactNode;
   open: (ref: BlockRef) => void;
   update: (next: (value: CallPlan) => CallPlan) => void;
@@ -734,7 +749,7 @@ interface BlockProps {
 }
 
 /** What a block says about itself, closed: a title, the words it uses, and a line of detail. */
-function summary(ref: BlockRef, plan: CallPlan): { title: string; quote: string | null; detail: string | null; extraNote?: string } {
+function summary(ref: BlockRef, plan: CallPlan, agents: PersonalAgentsResult | null, kitId: string): { title: string; quote: string | null; detail: string | null; extraNote?: string } {
   switch (ref.kind) {
     case "before":
     case "after": {
@@ -773,6 +788,19 @@ function summary(ref: BlockRef, plan: CallPlan): { title: string; quote: string 
         detail: plan.question ? "Sends the answer" : "Posts as the call connects",
       };
     }
+    case "menu": {
+      const menu = plan.menu!;
+      const blocked = menu.keys.flatMap(({ key, action }) => {
+        const why = action.does === "message" && action.agentId ? messageBlocked(action, agents, kitId) : null;
+        return why ? [`Key ${key}: ${why}`] : [];
+      });
+      return {
+        title: "Keypad menu",
+        quote: menu.prompt.trim() || null,
+        detail: menu.keys.map(({ key, action }) => `${key}: ${keyDoes(action, agents)}`).join(" · ") || "No keys yet",
+        extraNote: blocked.length > 0 ? blocked.join(" ") : "No key pressed? The call carries on.",
+      };
+    }
     case "then":
       return plan.ai
         ? { title: "Talk to AI", quote: plan.prompt?.trim() || null, detail: "The AI talks with the caller until they hang up" }
@@ -780,11 +808,19 @@ function summary(ref: BlockRef, plan: CallPlan): { title: string; quote: string 
   }
 }
 
-function MapBlock({ refBlock: ref, plan, saved, selected, flash, editable, ids, aiSettingsTo, agentId, extra, open, update, remove, moveSay, onFlashEnd }: BlockProps) {
+/** What a menu key does, in a few words. */
+function keyDoes(action: MenuAction, agents: PersonalAgentsResult | null): string {
+  if (action.does === "webhook") return action.address.trim() ? `webhook to ${hostOf(action.address)}` : "webhook";
+  if (action.does === "say") return "says something";
+  const name = agents?.ok ? agents.agents.find((agent) => agent.agentId === action.agentId)?.name : undefined;
+  return `message for ${name ?? "an agent"}${action.requirePin ? ", with the PIN" : ""}`;
+}
+
+function MapBlock({ refBlock: ref, plan, saved, selected, flash, editable, ids, aiSettingsTo, agentId, agents, kitId, extra, open, update, remove, moveSay, onFlashEnd }: BlockProps) {
   const key = blockKey(ref);
   const isOpen = sameBlock(selected, ref);
   const edited = blockEdited(ref, saved, plan);
-  const info = summary(ref, plan);
+  const info = summary(ref, plan, agents, kitId);
   const panelId = `${ids}-${key}-panel`;
   const main = useRef<HTMLButtonElement>(null);
   const flashing = flash?.key === key;
@@ -826,7 +862,7 @@ function MapBlock({ refBlock: ref, plan, saved, selected, flash, editable, ids, 
       </div>
       {isOpen ? (
         <div className="cm-panel" id={panelId} role="group" aria-label={`Change ${blockName(ref, plan).toLowerCase()}`} tabIndex={-1}>
-          <BlockEditor refBlock={ref} plan={plan} editable={editable} ids={`${ids}-${key}`} aiSettingsTo={aiSettingsTo} focusSeq={flashing ? flash?.seq ?? 0 : 0} update={update} />
+          <BlockEditor refBlock={ref} plan={plan} editable={editable} ids={`${ids}-${key}`} aiSettingsTo={aiSettingsTo} agents={agents} kitId={kitId} focusSeq={flashing ? flash?.seq ?? 0 : 0} update={update} />
           <div className="cm-panel-foot">
             {ref.kind === "say" ? (
               <span className="cm-move">
@@ -894,6 +930,8 @@ function BlockEditor({
   editable,
   ids,
   aiSettingsTo,
+  agents,
+  kitId,
   focusSeq,
   update,
 }: {
@@ -902,6 +940,8 @@ function BlockEditor({
   editable: boolean;
   ids: string;
   aiSettingsTo: string | null;
+  agents: PersonalAgentsResult | null;
+  kitId: string;
   /** Changes when this block is pointed at again (a save found a problem here), so its first field takes focus again. */
   focusSeq: number;
   update: (next: (value: CallPlan) => CallPlan) => void;
@@ -980,6 +1020,8 @@ function BlockEditor({
           </p>
         </div>
       );
+    case "menu":
+      return <MenuEditor ids={ids} menu={plan.menu!} agents={agents} kitId={kitId} editable={editable} focusFirst={focusFirst} update={update} />;
     case "then":
       return <ThenEditor ids={ids} plan={plan} editable={editable} aiSettingsTo={aiSettingsTo} focusFirst={focusFirst} update={update} />;
   }
@@ -1237,6 +1279,133 @@ function QuestionEditor({
         autoComplete="off"
         onChange={(event) => edit({ label: event.target.value })}
       />
+    </div>
+  );
+}
+
+function MenuEditor({
+  ids,
+  menu,
+  agents,
+  kitId,
+  editable,
+  focusFirst,
+  update,
+}: {
+  ids: string;
+  menu: FlowMenu;
+  agents: PersonalAgentsResult | null;
+  kitId: string;
+  editable: boolean;
+  focusFirst: (element: HTMLElement | null) => void;
+  update: (next: (value: CallPlan) => CallPlan) => void;
+}) {
+  const edit = (next: (menu: FlowMenu) => FlowMenu) => update((value) => (value.menu ? { ...value, menu: next(value.menu) } : value));
+  const editKey = (index: number, patch: Partial<FlowMenu["keys"][number]>) =>
+    edit((value) => ({ ...value, keys: value.keys.map((item, at) => (at === index ? { ...item, ...patch } : item)) }));
+  const free = MENU_KEYS.find((key) => !menu.keys.some((item) => item.key === key));
+  return (
+    <div className="cm-fields">
+      <Label htmlFor={`${ids}-prompt`}>What the phone says</Label>
+      <textarea
+        ref={focusFirst}
+        id={`${ids}-prompt`}
+        className="field-control"
+        value={menu.prompt}
+        maxLength={SAY_MAX}
+        readOnly={!editable}
+        placeholder="Press 1 to start my assistant, or 2 to leave it a message."
+        onChange={(event) => edit((value) => ({ ...value, prompt: event.target.value }))}
+      />
+      {menu.keys.map(({ key, action }, index) => (
+        <fieldset key={index} className="cm-key" disabled={!editable}>
+          <legend>Key {key}</legend>
+          <div className="cm-pair">
+            <div>
+              <Label htmlFor={`${ids}-key-${index}`}>Key</Label>
+              <select id={`${ids}-key-${index}`} className="field-control" value={key} onChange={(event) => editKey(index, { key: event.target.value })}>
+                {MENU_KEYS.map((item) => (
+                  <option key={item} value={item} disabled={item !== key && menu.keys.some((other) => other.key === item)}>
+                    {item}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <Label htmlFor={`${ids}-does-${index}`}>What it does</Label>
+              <select
+                id={`${ids}-does-${index}`}
+                className="field-control"
+                value={action.does}
+                onChange={(event) => editKey(index, { action: NEW_ACTION[event.target.value as MenuAction["does"]] })}
+              >
+                <option value="webhook">Send to a webhook</option>
+                <option value="message">Leave a message for an agent</option>
+                <option value="say">Say something</option>
+              </select>
+            </div>
+          </div>
+          {action.does === "webhook" ? (
+            <>
+              <Label htmlFor={`${ids}-address-${index}`}>Address</Label>
+              <Input
+                id={`${ids}-address-${index}`}
+                type="url"
+                className="field-control"
+                value={action.address}
+                maxLength={500}
+                placeholder="https://"
+                autoComplete="off"
+                spellCheck={false}
+                onChange={(event) => editKey(index, { action: { ...action, address: event.target.value } })}
+              />
+            </>
+          ) : action.does === "message" ? (
+            <AgentMessageFields ids={`${ids}-agent-${index}`} value={action} agents={agents} kitId={kitId} onChange={(patch) => editKey(index, { action: { ...action, ...patch } })} />
+          ) : (
+            <>
+              <Label htmlFor={`${ids}-say-${index}`}>Words</Label>
+              <textarea
+                id={`${ids}-say-${index}`}
+                className="field-control"
+                value={action.text}
+                maxLength={SAY_MAX}
+                onChange={(event) => editKey(index, { action: { ...action, text: event.target.value } })}
+              />
+            </>
+          )}
+          <Button
+            variant="outline"
+            onClick={(event) => {
+              // The button goes away with the key, so focus stays in this step's panel.
+              (event.currentTarget.closest(".cm-panel") as HTMLElement | null)?.focus();
+              edit((value) => ({ ...value, keys: value.keys.filter((_, at) => at !== index) }));
+            }}
+          >
+            Remove key {key}
+          </Button>
+        </fieldset>
+      ))}
+      {free ? (
+        <Button variant="outline" disabled={!editable} onClick={() => edit((value) => ({ ...value, keys: [...value.keys, { key: free, action: NEW_ACTION.webhook }] }))}>
+          Add a key
+        </Button>
+      ) : null}
+      <Label htmlFor={`${ids}-wait`}>Wait up to (seconds)</Label>
+      <Input
+        id={`${ids}-wait`}
+        type="number"
+        min={1}
+        max={WAIT_MAX.dtmf}
+        className="field-control"
+        value={numberText(menu.waitSeconds)}
+        readOnly={!editable}
+        onChange={(event) => edit((value) => ({ ...value, waitSeconds: numberOf(event.target.value) }))}
+      />
+      <p className="hint">
+        The phone listens once it has finished speaking. After a key has done its job, or when nobody presses one, the call carries on to what comes next. A webhook
+        gets the key pressed in value1.
+      </p>
     </div>
   );
 }

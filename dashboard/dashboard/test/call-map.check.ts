@@ -3,7 +3,7 @@ import { addOptions, blocksOf, changeCount, planProblem, saveLabel, withAdded, w
 import { alarmPhrase } from "../src/components/call-map";
 import { flowTextsCoverAll } from "../src/port/flow-texts";
 
-const EMPTY: CallPlan = { before: [], after: [], says: [], calendar: null, question: null, webhooks: [], thanks: [], ai: true, prompt: "Be kind." };
+const EMPTY: CallPlan = { before: [], after: [], says: [], calendar: null, menu: null, question: null, webhooks: [], thanks: [], ai: true, prompt: "Be kind." };
 
 describe("Call Map rules", () => {
   it("lays blocks out in the engine's order, with texts after the call last", () => {
@@ -71,5 +71,22 @@ describe("Call Map rules", () => {
     expect(flowTextsCoverAll({ entryStepId: "agent_entry", steps: [agent, end] as never })).toBe(true);
     const say = { id: "say_1", type: "play" as const, text: "Hi", nextStepId: "agent_entry" };
     expect(flowTextsCoverAll({ entryStepId: "say_1", steps: [say, { ...agent, nextStepId: null }, end] as never })).toBe(true);
+  });
+
+  it("checks each key of a menu, and that no key is there twice", () => {
+    const added = withAdded(EMPTY, "menu");
+    expect(added.block).toEqual({ kind: "menu" });
+    const menu = { ...added.plan.menu!, prompt: "Press 1 or 2." };
+    const problem = (keys: typeof menu.keys) => planProblem({ ...EMPTY, menu: { ...menu, keys } }, false)?.message;
+    expect(planProblem(added.plan, false)).toEqual({ block: { kind: "menu" }, message: "Keypad menu: write what the phone should say." });
+    expect(problem([])).toMatch(/at least one key/);
+    expect(problem([{ key: "1", action: { does: "message", agentId: "", requirePin: false } }])).toBe("Key 1: choose which agent the message is for.");
+    expect(problem([{ key: "2", action: { does: "webhook", address: "http://example.com" } }])).toMatch(/^Key 2: /);
+    const say = { key: "3", action: { does: "say" as const, text: "Hi" } };
+    expect(problem([say, say])).toMatch(/twice/);
+    expect(problem([say])).toBeUndefined();
+    // A menu alone is a call: it is worth picking up for.
+    expect(planProblem({ ...EMPTY, ai: false, menu: { ...menu, keys: [say] } }, false)).toBeNull();
+    expect(withRemoved(added.plan, { kind: "menu" }).menu).toBeNull();
   });
 });

@@ -2,7 +2,7 @@
 
 Your Worker has an MCP server at `https://<your-worker>/mcp`. An assistant you already use (Claude Code, for example) can connect to it to leave a spoken message on a phone, or to ring one, ask a single question and read the answer.
 
-This is a first slice. It has been tested with a simulated phone only, never on a real one. In particular, nobody has checked yet that a real handset's `1` or `*9` gets through the phone's echo canceller, so every prompt also takes a spoken answer.
+This has been tested with a simulated phone only, never on a real one. In particular, nobody has checked yet that a real handset's `1` or `*9` gets through the phone's echo canceller, so every prompt also takes a spoken answer.
 
 ## Set it up
 
@@ -25,7 +25,7 @@ Then give the token to the agent. With Claude Code:
 claude mcp add --transport http landline https://<your-worker>/mcp --header "Authorization: Bearer <token>"
 ```
 
-Any MCP client that can send a bearer header over Streamable HTTP should work the same way. Clients that only offer a sign-in page cannot connect yet.
+Any MCP client that can send a bearer header over Streamable HTTP should work the same way. Clients that can only sign in with OAuth cannot connect yet. That includes ChatGPT, whose custom MCP servers cannot send a pasted token.
 
 ## What the agent can do
 
@@ -38,6 +38,22 @@ Any MCP client that can send a bearer header over Streamable HTTP should work th
 | `get_call`, `cancel_call` | The call's status and answer; stops the ring or the call | `ring` |
 
 An agent gets both permissions unless you pass `--can messages` or `--can ring`. Tools that ring or queue take a `request_id`, and the same id within 24 hours returns the first result instead of ringing again.
+
+## Leave a message for your agent from the phone
+
+On the phone's Flow tab, choose **Add a step**, then **Keypad menu**. Type what the phone says ("Press 1 to start my assistant, or 2 to leave it a message"), then choose what each key does:
+
+- **Send to a webhook** posts the key pressed to an address, for example one that starts your agent.
+- **Leave a message for an agent** says who the message is for, listens for up to a minute, and puts the words in that agent's inbox. The agent reads them with `get_messages`, and `reply_to_message` plays its answer at that phone's next pick-up.
+- **Say something** speaks a line.
+
+When the key has done its job, or nobody presses one, the call goes on to what comes next.
+
+**The PIN is optional.** Tick "Ask for the PIN first" and the caller dials the household PIN from Computer Companion before the message is taken. The Worker checks it, with the same lockout after too many wrong tries. It is not one of the call's answers, so neither the agent nor a webhook gets it. If no PIN is set, a step that asks for one takes no messages.
+
+A message ends after three seconds of quiet, and hanging up straight after talking still sends it. Only the words are kept, never the sound, and as everywhere here, four or more digits in a row are cut out, so a phone number does not get through. The agent needs the `messages` permission, and the phone must be open to it; otherwise the caller hears that it can't take a message.
+
+The agent sees a message when it next checks its inbox. Nothing here wakes it up: a webhook on another key can, if your agent can be started that way. A call that starts with a menu is not recorded, even if it goes on to Talk to AI.
 
 ## What people hear
 
@@ -68,4 +84,4 @@ Calls and unread messages are deleted after 30 days, and messages 7 days after t
 - A page for this in the dashboard. The script above and `/v0/agents` are the only controls.
 - Longer conversations: a call asks one question, with no AI voice.
 - An agent staying on the line during a call, or ringing back when a reply arrives.
-- A step in a phone's flow that records a message for an agent. For now `get_messages` returns only what you put there with `POST /v0/agents/<agent_id>/messages`.
+- Waking an agent when a message arrives.
